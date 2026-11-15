@@ -1,0 +1,302 @@
+// A certificate file: the answer first (the status tile, "Certificate for ..." and its validity
+// and chain in words), then what is in the file and the shown one's lines. Rust decides
+// everything; the private key itself never reaches this file.
+
+import { ScrollView, ListView } from "std-widgets.slint";
+import { Theme, Type, Icons, Icon, Button, ButtonKind, IconButton, CopyButton, Field, TipArea } from "@vibeware";
+import { CertLine, CertItem, CertLink, Tones } from "types.slint";
+import { AppIcons, StateTile, Line, Value } from "parts.slint";
+
+// One certificate of a file with several: one accessibility node, a click shows it.
+component ItemRow inherits Rectangle {
+    in property <CertItem> item;
+    callback chosen();
+    height: 30px;
+    accessible-role: list-item;
+    accessible-label: root.item.title;
+    accessible-description: root.item.detail + (root.item.selected ? ", shown" : "");
+    accessible-item-selected: root.item.selected;
+    accessible-action-default => { root.chosen(); }
+    background: root.item.selected ? Theme.accent-soft : tip.has-hover ? Theme.surface-2 : transparent;
+    tip := TipArea {
+        tooltip: root.item.detail;
+        clicked => { root.chosen(); }
+    }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon { path: AppIcons.cert; tint: root.item.tone == 0 ? Theme.ink-3 : Tones.ink(root.item.tone); }
+        }
+        Text { text: root.item.title; horizontal-stretch: 3; min-width: 0px; preferred-width: 0px; overflow: elide; font-size: Type.small; font-weight: root.item.selected ? Type.strong : Type.regular; color: Theme.ink; vertical-alignment: center; accessible-role: none; }
+        Text { text: root.item.detail; horizontal-stretch: 2; min-width: 0px; preferred-width: 0px; overflow: elide; font-size: Type.small; color: root.item.tone == 0 ? Theme.ink-3 : Theme.as-text(Tones.ink(root.item.tone)); vertical-alignment: center; accessible-role: none; }
+    }
+}
+
+export component CertView inherits Rectangle {
+    // The answer.
+    in property <int> tone;
+    in property <string> title;
+    in property <string> detail;
+    // The file.
+    in property <string> name;
+    in property <string> path;
+    in property <string> folder;
+    in property <string> summary;
+    // A PFX's password.
+    in property <bool> password-needed;
+    // The field's text: Rust empties it after every try, so the password is not kept.
+    in-out property <string> password-text;
+    in property <string> password-status;
+    in property <int> password-tone;
+    // What is in it, and the shown one.
+    in property <[CertItem]> items;
+    in property <[CertLine]> lines;
+    in property <bool> has-chain;
+    in property <[CertLink]> links;
+    in property <string> chain-status;
+    in property <int> chain-tone;
+    in property <bool> can-online;
+    in property <bool> has-key-line;
+    in property <string> key-text;
+    in property <int> key-tone;
+    in property <string> notes;
+    in property <bool> inert;
+
+    callback copy-text(string) -> bool;
+    callback copy-details() -> bool;
+    callback reveal();
+    callback select(int);
+    callback password(string);
+    callback online();
+    callback match-key();
+
+    background: Theme.surface;
+
+    VerticalLayout {
+        // ---- the answer ----
+        Rectangle {
+            background: Theme.bg;
+            accessible-role: groupbox;
+            accessible-label: "Certificate";
+            HorizontalLayout {
+                padding: 20px;
+                padding-top: 18px;
+                padding-bottom: 18px;
+                spacing: 16px;
+                VerticalLayout {
+                    alignment: start;
+                    StateTile { tone: root.tone; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.title;
+                        font-size: Type.body;
+                        font-weight: Type.strong;
+                        color: root.tone == 0 || root.tone == 1 ? Theme.ink : Theme.as-text(Tones.ink(root.tone));
+                        overflow: elide;
+                        accessible-label: "Certificate title";
+                        accessible-value: root.title;
+                    }
+                    Text {
+                        text: root.detail;
+                        wrap: word-wrap;
+                        font-size: Type.small;
+                        color: Theme.ink-2;
+                        accessible-label: "Certificate detail";
+                        accessible-value: root.detail;
+                    }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    Button { text: "Copy details"; icon: Icons.copy; kind: ButtonKind.ghost; tooltip: "Copy what is shown here as text (Ctrl+C)"; inert: root.inert; clicked => { root.copy-details(); } }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                padding-top: 4px;
+                padding-bottom: 8px;
+                // ---- the file ----
+                Line {
+                    label: "FILE";
+                    icon: Icons.file;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Value { text: root.name; mono: true; a11y-label: "Certificate file"; }
+                        CopyButton { tooltip: "Copy the full path"; inert: root.inert; copy => { root.copy-text(root.path) } }
+                        IconButton { icon: Icons.folder-open; label: "Show the certificate file in its folder"; tooltip: "Show in its folder"; inert: root.inert; clicked => { root.reveal(); } }
+                    }
+                    Value { height: 18px; text: root.folder; mono: true; ink: Theme.ink-3; a11y-label: "Certificate folder"; }
+                    Value { height: 18px; text: root.summary; ink: Theme.ink-3; a11y-label: "In the file"; }
+                }
+
+                // ---- a PFX's password ----
+                if root.password-needed: Line {
+                    label: "PASSWORD";
+                    icon: Icons.lock;
+                    tone: root.password-tone;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Field {
+                            a11y-name: "PFX password";
+                            placeholder: "the PFX file's password";
+                            password: true;
+                            text <=> root.password-text;
+                            invalid: root.password-tone == 4;
+                            inert: root.inert;
+                            accepted(t) => { root.password(t); }
+                            init => { self.focus-input(); }
+                        }
+                        Button { text: "Open"; label: "Open the PFX"; icon: Icons.lock; kind: ButtonKind.primary; inert: root.inert; clicked => { root.password(root.password-text); } }
+                    }
+                    if root.password-status != "": Text {
+                        text: root.password-status;
+                        wrap: word-wrap;
+                        min-height: self.preferred-height; // in an `if` row (Slint 1.18.1 measures it as one line)
+                        font-size: Type.small;
+                        color: root.password-tone == 0 ? Theme.ink-3 : Theme.as-text(Tones.ink(root.password-tone));
+                        accessible-label: "Password status";
+                        accessible-value: self.text;
+                    }
+                }
+
+                // ---- several in one file ----
+                // A virtualized list: a bundle of thousands costs what eight rows do, one
+                // accessibility node per row (R-ADD-VERIFY-3); at most eight rows tall.
+                if root.items.length > 1: Line {
+                    label: "IN THE FILE";
+                    icon: AppIcons.cert;
+                    ListView {
+                        height: min(root.items.length, 8) * 30px;
+                        accessible-role: AccessibleRole.list;
+                        accessible-label: "Certificates in the file";
+                        for it[i] in root.items: ItemRow {
+                            item: it;
+                            chosen => { root.select(i); }
+                        }
+                    }
+                }
+
+                // ---- the shown one ----
+                for l in root.lines: Line {
+                    label: l.label;
+                    // An icon where a group starts, not on every line.
+                    icon: l.label == "SUBJECT" ? AppIcons.cert : l.label == "VALID" ? Icons.refresh : l.label == "KEY" ? Icons.key : l.label == "SHA-256" ? AppIcons.digest : "";
+                    tone: l.tone;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: l.value;
+                            wrap: word-wrap;
+                            // In a `for` row (Slint 1.18.1 measures it as one line); at least a control's
+                            // height, so its first line sits level with the label.
+                            min-height: max(Theme.control-h, self.preferred-height);
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            font-family: l.copy != "" ? Type.mono : Type.ui;
+                            font-size: Type.small;
+                            color: l.tone == 0 ? Theme.ink : Theme.as-text(Tones.ink(l.tone));
+                            accessible-label: l.a11y;
+                            accessible-value: l.value;
+                        }
+                        if l.copy != "": VerticalLayout {
+                            alignment: start;
+                            CopyButton { tooltip: "Copy it"; inert: root.inert; copy => { root.copy-text(l.copy) } }
+                        }
+                    }
+                }
+
+                // ---- the chain ----
+                if root.has-chain: Line {
+                    label: "CHAIN";
+                    icon: AppIcons.chain;
+                    tone: root.chain-tone;
+                    for k in root.links: Text {
+                        text: k.text;
+                        wrap: word-wrap;
+                        min-height: max(Theme.control-h, self.preferred-height); // in a `for` row (Slint 1.18.1); level with the label
+                        vertical-alignment: center;
+                        font-size: Type.small;
+                        color: k.tone == 0 ? Theme.ink : Theme.as-text(Tones.ink(k.tone));
+                        // Read out link by link (a short list: at most a handful).
+                        accessible-label: "Chain link";
+                        accessible-value: k.text;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.chain-status;
+                            wrap: word-wrap;
+                            min-height: max(Theme.control-h, self.preferred-height);
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            font-size: Type.small;
+                            color: root.chain-tone == 0 ? Theme.ink-3 : Theme.as-text(Tones.ink(root.chain-tone));
+                            accessible-label: "Chain";
+                            accessible-value: root.chain-status;
+                        }
+                        if root.can-online: VerticalLayout {
+                            alignment: start;
+                            Button { text: "Look online"; icon: Icons.download; kind: ButtonKind.ghost; tooltip: "Let Windows fetch the missing issuers from the addresses in the certificate"; inert: root.inert; clicked => { root.online(); } }
+                        }
+                    }
+                }
+
+                // ---- the private key ----
+                if root.has-key-line: Line {
+                    label: "PRIVATE KEY";
+                    icon: Icons.key;
+                    tone: root.key-tone;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.key-text;
+                            wrap: word-wrap;
+                            min-height: max(Theme.control-h, self.preferred-height); // in an `if` row (Slint 1.18.1)
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            font-size: Type.small;
+                            color: root.key-tone == 0 ? Theme.ink-3 : Theme.as-text(Tones.ink(root.key-tone));
+                            accessible-label: "Private key";
+                            accessible-value: root.key-text;
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            Button { text: "Match a key…"; icon: Icons.key; kind: ButtonKind.ghost; tooltip: "Pick a private key file (PEM or DER) to compare with it. The key is never shown."; inert: root.inert; clicked => { root.match-key(); } }
+                        }
+                    }
+                }
+
+                if root.notes != "": Line {
+                    label: "NOT READ";
+                    icon: Icons.info;
+                    tone: 3;
+                    last: true;
+                    Text {
+                        text: root.notes;
+                        wrap: word-wrap;
+                        min-height: max(Theme.control-h, self.preferred-height); // in an `if` row (Slint 1.18.1)
+                        vertical-alignment: center;
+                        font-size: Type.small;
+                        color: Theme.ink-2;
+                        accessible-label: "Not read";
+                        accessible-value: root.notes;
+                    }
+                }
+            }
+        }
+    }
+}

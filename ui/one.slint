@@ -1,0 +1,241 @@
+// One file: the verdict first (the answer, big and plain), then the lines that make it up.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Type, Icons, Icon, Button, ButtonKind, IconButton, CopyButton, Checkbox, ProgressBar, Field } from "@vibeware";
+import { HashLine, DiffLine, Tones } from "types.slint";
+import { AppIcons, StateTile, Line, Value } from "parts.slint";
+
+export component OneView inherits Rectangle {
+    // The verdict.
+    in property <int> tone;
+    in property <string> title;
+    in property <string> detail;
+    // The file.
+    in property <string> name;
+    in property <string> path;
+    in property <string> folder;
+    in property <string> size;
+    // Named as a certificate file: Inspect as certificate is offered beside its name.
+    in property <bool> is-cert;
+    // Hashes.
+    in property <[HashLine]> hashes;
+    in property <bool> hashing;
+    in property <float> progress;
+    in property <string> progress-text;
+    in property <bool> sha512;
+    in property <bool> sha1;
+    in property <bool> md5;
+    // Expected.
+    in property <string> expected;
+    in property <int> expected-seq;
+    in property <string> expected-status;
+    in property <int> expected-tone;
+    in property <[DiffLine]> diff;
+    // Signatures and origin.
+    in property <string> sig;
+    in property <int> sig-tone;
+    in property <bool> sig-unknown-key;
+    in property <string> win;
+    in property <int> win-tone;
+    in property <string> from;
+    in property <string> from-detail;
+    in property <bool> inert;
+
+    callback copy-text(string) -> bool;
+    callback reveal();
+    callback stop();
+    callback hash-toggled(int, bool);
+    callback expected-edited(string);
+    callback expected-paste();
+    callback open-keys();
+    callback inspect-as-cert();
+
+    public function focus-expected() {
+        expected-field.focus-input();
+    }
+
+    changed expected-seq => {
+        expected-field.text = root.expected;
+    }
+
+    background: Theme.surface;
+
+    VerticalLayout {
+        // ---- the verdict ----
+        Rectangle {
+            background: Theme.bg;
+            accessible-role: groupbox;
+            accessible-label: "Verdict";
+            HorizontalLayout {
+                padding: 20px;
+                padding-top: 18px;
+                padding-bottom: 18px;
+                spacing: 16px;
+                VerticalLayout {
+                    alignment: start;
+                    StateTile { tone: root.tone; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.title;
+                        font-size: Type.body;
+                        font-weight: Type.strong;
+                        color: root.tone == 0 || root.tone == 1 ? Theme.ink : Theme.as-text(Tones.ink(root.tone));
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.detail;
+                        wrap: word-wrap;
+                        font-size: Type.small;
+                        color: Theme.ink-2;
+                    }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                padding-top: 4px;
+                padding-bottom: 8px;
+                // ---- the file ----
+                Line {
+                    label: "FILE";
+                    icon: Icons.file;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Value { text: root.name; mono: true; a11y-label: "Name"; }
+                        if root.is-cert: VerticalLayout {
+                            alignment: start;
+                            Button { text: "Inspect as certificate"; icon: AppIcons.cert; kind: ButtonKind.ghost; tooltip: "See what is in it: names, validity, chain, and whether a private key matches"; inert: root.inert; clicked => { root.inspect-as-cert(); } }
+                        }
+                        CopyButton { tooltip: "Copy the full path"; inert: root.inert; copy => { root.copy-text(root.path) } }
+                        IconButton { icon: Icons.folder-open; label: "Show in folder"; tooltip: "Show in its folder"; inert: root.inert; clicked => { root.reveal(); } }
+                    }
+                    Value { height: 18px; text: root.folder; mono: true; ink: Theme.ink-3; a11y-label: "Folder"; }
+                    Value { height: 18px; text: root.size; ink: Theme.ink-3; a11y-label: "Size"; }
+                }
+
+                // ---- hashes ----
+                for h in root.hashes: Line {
+                    label: h.label;
+                    icon: AppIcons.digest;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: h.value;
+                            font-family: Type.mono;
+                            font-size: Type.small;
+                            color: h.weak ? Theme.ink-2 : Theme.ink;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            accessible-label: h.label;
+                            accessible-value: h.copy;
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            CopyButton { tooltip: "Copy the " + h.label; enabled: h.copy != ""; inert: root.inert; copy => { root.copy-text(h.copy) } }
+                        }
+                    }
+                }
+                if root.hashing: Line {
+                    label: "READING";
+                    icon: Icons.refresh;
+                    tone: 1;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+                            Text { text: root.progress-text; font-family: Type.mono; font-size: Type.small; color: Theme.ink-2; overflow: elide; }
+                            ProgressBar { value: root.progress; }
+                        }
+                        Button { text: "Stop"; icon: Icons.stop; kind: ButtonKind.ghost; inert: root.inert; clicked => { root.stop(); } }
+                    }
+                }
+                Line {
+                    label: "MORE";
+                    icon: AppIcons.digest;
+                    HorizontalLayout {
+                        height: Theme.control-h;
+                        spacing: 18px;
+                        alignment: start;
+                        Checkbox { text: "SHA-512"; checked: root.sha512; controlled: true; inert: root.inert; toggled(v) => { root.hash-toggled(1, v); } }
+                        Checkbox { text: "SHA-1"; checked: root.sha1; controlled: true; inert: root.inert; toggled(v) => { root.hash-toggled(2, v); } }
+                        Checkbox { text: "MD5"; checked: root.md5; controlled: true; inert: root.inert; toggled(v) => { root.hash-toggled(3, v); } }
+                        Text { text: "SHA-1 and MD5 are weak, only for matching old checksums"; color: Theme.ink-3; font-size: Type.small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    }
+                }
+
+                // ---- expected ----
+                Line {
+                    label: "EXPECTED";
+                    icon: Icons.search;
+                    tone: root.expected-tone;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        expected-field := Field {
+                            a11y-name: "Expected hash";
+                            placeholder: "the publisher's SHA-256, SHA-512, SHA-1 or MD5";
+                            mono: true;
+                            text: root.expected;
+                            invalid: root.expected-tone == 4 && root.diff.length == 0;
+                            inert: root.inert;
+                            edited(t) => { root.expected-edited(t); }
+                        }
+                        Button { text: "Paste"; icon: AppIcons.paste; tooltip: "Paste the expected hash (Ctrl+V)"; inert: root.inert; clicked => { root.expected-paste(); } }
+                    }
+                    if root.expected-status != "": Value { height: 18px; text: root.expected-status; ink: root.expected-tone == 0 ? Theme.ink-3 : Tones.ink(root.expected-tone); a11y-label: "Comparison"; }
+                    for d in root.diff: VerticalLayout {
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: d.label; width: 64px; font-family: Type.mono; font-size: Type.small; color: Theme.ink-3; accessible-role: none; }
+                            Text { text: d.text; font-family: Type.mono; font-size: Type.small; color: Theme.ink; horizontal-stretch: 1; overflow: elide; accessible-label: d.label; accessible-value: d.text; }
+                        }
+                        if d.marks != "": HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle { width: 64px; }
+                            Text { text: d.marks; font-family: Type.mono; font-size: Type.small; color: Theme.danger-text; horizontal-stretch: 1; overflow: elide; accessible-label: "Differences"; accessible-value: d.marks; }
+                        }
+                    }
+                }
+
+                // ---- signatures ----
+                Line {
+                    label: "VIBEWARE SIG";
+                    icon: AppIcons.shield;
+                    tone: root.sig-tone;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Value { text: root.sig; ink: root.sig-tone == 0 ? Theme.ink-3 : Tones.ink(root.sig-tone); a11y-label: "VibeWare signature"; }
+                        if root.sig-unknown-key: Button { text: "Keys…"; icon: Icons.key; kind: ButtonKind.ghost; tooltip: "Add the publisher's minisign key"; inert: root.inert; clicked => { root.open-keys(); } }
+                    }
+                }
+                Line {
+                    label: "WINDOWS SIG";
+                    icon: Icons.lock;
+                    tone: root.win-tone;
+                    Value { text: root.win; ink: root.win-tone == 0 ? Theme.ink-3 : Tones.ink(root.win-tone); a11y-label: "Windows signature"; }
+                }
+                Line {
+                    label: "FROM";
+                    icon: Icons.download;
+                    last: true;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Value { text: root.from; mono: root.from-detail != ""; ink: root.from-detail != "" ? Theme.ink : Theme.ink-3; a11y-label: "Downloaded from"; }
+                        if root.from-detail != "": CopyButton { tooltip: "Copy the address"; inert: root.inert; copy => { root.copy-text(root.from) } }
+                    }
+                    if root.from-detail != "": Value { height: 18px; text: root.from-detail; ink: Theme.ink-3; a11y-label: "Download details"; }
+                }
+            }
+        }
+    }
+}

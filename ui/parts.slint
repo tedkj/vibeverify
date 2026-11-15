@@ -1,0 +1,118 @@
+// VibeVerify's own small parts and icons (the shared design system stays untouched in vibeware/).
+
+import { Theme, Type, Icons, Icon, Chamfer, TipArea } from "@vibeware";
+import { Tones } from "types.slint";
+
+// On the VibeWare icon grid (16 units, 1-unit strokes, 0/45/90 degrees, see vibeware/icons.slint).
+export global AppIcons {
+    // A cut shield with a tick: a verified signature.
+    out property <string> shield: "M 4.5 1.5 L 12.5 1.5 L 14.5 3.5 L 14.5 8.5 L 8.5 14.5 L 2.5 8.5 L 2.5 3.5 Z M 5.5 7.5 L 7.5 9.5 L 11.5 5.5";
+    // The bare shield: nothing verified yet.
+    out property <string> shield-empty: "M 4.5 1.5 L 12.5 1.5 L 14.5 3.5 L 14.5 8.5 L 8.5 14.5 L 2.5 8.5 L 2.5 3.5 Z";
+    // A square hash sign: a digest.
+    out property <string> digest: "M 6.5 2 L 6.5 15 M 10.5 2 L 10.5 15 M 2 6.5 L 15 6.5 M 2 10.5 L 15 10.5";
+    // A clipboard: Paste.
+    out property <string> paste: "M 5 3.5 L 3.5 3.5 L 3.5 14.5 L 13.5 14.5 L 13.5 3.5 L 12 3.5 M 6.5 2.5 L 10.5 2.5 L 10.5 4.5 L 6.5 4.5 Z";
+    // A list with ticks: a checksum file.
+    out property <string> sums: "M 2 4 L 3.5 5.5 L 6 3 M 2 11 L 3.5 12.5 L 6 10 M 8 4.5 L 15 4.5 M 8 11.5 L 15 11.5";
+    out property <string> back: "M 10.5 4.5 L 6.5 8.5 L 10.5 12.5";
+    // A sheet with two lines of text and an octagon seal: a certificate.
+    out property <string> cert: "M 8.5 12.5 L 2.5 12.5 L 2.5 2.5 L 13.5 2.5 L 13.5 8.5 M 4.5 5.5 L 11.5 5.5 M 4.5 8.5 L 8.5 8.5 M 10.5 9.5 L 12.5 9.5 L 13.5 10.5 L 13.5 12.5 L 12.5 13.5 L 10.5 13.5 L 9.5 12.5 L 9.5 10.5 Z";
+    // A chain of two links.
+    out property <string> chain: "M 2.5 6.5 L 6.5 2.5 L 9.5 5.5 L 5.5 9.5 Z M 7.5 11.5 L 11.5 7.5 L 14.5 10.5 L 10.5 14.5 Z M 6.5 7.5 L 9.5 10.5";
+}
+
+// The verdict's tile: the cut tile in the status colour with its symbol (a spinning refresh while
+// working; the software renderer cannot rotate, so it steps through quarter turns).
+export component StateTile {
+    in property <int> tone;
+    in property <length> size: 56px;
+    width: root.size;
+    height: root.size;
+    accessible-role: none;
+    property <color> c: root.tone == 0 ? Theme.ink-3 : Tones.ink(root.tone);
+    property <int> frame: root.tone == 1 ? Math.mod(Math.floor(animation-tick() / 150ms), 4) : 0;
+    Chamfer {
+        width: 100%;
+        height: 100%;
+        cut: Math.round(root.size / 4px) * 1px;
+        fill: root.c.with-alpha(root.tone == 0 ? 0.04 : 0.08);
+        stroke: root.c;
+    }
+    Icon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        size: root.size >= 48px ? 32px : 16px;
+        tint: root.c;
+        path: root.tone == 2 ? Icons.check : root.tone == 4 ? Icons.x : root.tone == 3 ? Icons.alert : root.tone == 1 ? Icons.refresh-turns[root.frame] : AppIcons.shield-empty;
+    }
+}
+
+// A labelled line of the one-file view: icon and mono label on the left, the caller's content
+// to the right, a hairline under it.
+export component Line inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <int> tone;
+    in property <bool> last;
+    // No height of its own: the content's (every line it holds) is the row's, so a scrolled
+    // view never squeezes rows into each other.
+    HorizontalLayout {
+        min-height: 40px;
+        padding-left: 20px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 12px;
+            width: 126px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Icon { path: root.icon; tint: root.tone == 0 ? Theme.ink-3 : Tones.ink(root.tone); }
+                Text { text: root.label; font-family: Type.mono; font-size: Type.small; color: Theme.ink-3; vertical-alignment: center; accessible-role: none; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 4px;
+            @children
+        }
+    }
+    if !root.last: Rectangle { x: 20px; width: parent.width - 34px; y: parent.height - 1px; height: 1px; background: Theme.line; }
+}
+
+// Text a line shows: one line, cut with an ellipsis, the whole of it in a tooltip.
+export component Value inherits Rectangle {
+    in property <string> text;
+    in property <bool> mono;
+    in property <color> ink: Theme.ink;
+    in property <bool> strong;
+    in property <string> a11y-label;
+    // A line's first value is as tall as a control (its label then sits level with it); the
+    // lines under it pass a smaller height.
+    height: Theme.control-h;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
+    accessible-value: root.text;
+    t := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        overflow: elide;
+        font-family: root.mono ? Type.mono : Type.ui;
+        font-size: Type.small;
+        font-weight: root.strong ? Type.strong : Type.regular;
+        color: Theme.as-text(root.ink);
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    TipArea {
+        tooltip: t.preferred-width > root.width ? root.text : "";
+    }
+}

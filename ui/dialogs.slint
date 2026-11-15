@@ -1,0 +1,135 @@
+// VibeVerify's dialogs: the minisign keys it trusts, and a yes/no question.
+
+import { Theme, Type, Icons, Icon, Button, ButtonKind, IconButton, Dialog, Field } from "@vibeware";
+import { KeyRow } from "types.slint";
+
+component KeyLine inherits Rectangle {
+    in property <KeyRow> key;
+    callback remove();
+    height: 44px;
+    accessible-role: list-item;
+    accessible-label: root.key.name;
+    accessible-description: "key ID " + root.key.id + (root.key.builtin ? ", built in" : "");
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon { path: Icons.key; tint: root.key.builtin ? Theme.accent : Theme.ink-3; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.key.name; font-size: Type.small; font-weight: Type.strong; color: Theme.ink; overflow: elide; accessible-role: none; }
+                Text { text: root.key.builtin ? "built in" : ""; font-size: Type.small; color: Theme.ink-3; horizontal-stretch: 1; accessible-role: none; }
+            }
+            Text { text: "ID " + root.key.id + "  ·  " + root.key.line; font-family: Type.mono; font-size: Type.small; color: Theme.ink-3; overflow: elide; accessible-role: none; }
+        }
+        if !root.key.builtin: VerticalLayout {
+            alignment: center;
+            IconButton { icon: Icons.trash; label: "Remove " + root.key.name; tooltip: "Remove this key"; clicked => { root.remove(); } }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+}
+
+// The keys signatures are checked with: VibeWare's (built in, always) and the ones added.
+export component KeysDialog {
+    in property <[KeyRow]> keys;
+    in-out property <string> name;
+    in-out property <string> key-text;
+    in property <string> error;
+    callback add();
+    callback remove(int);
+    callback closed();
+    callback opening();
+    Dialog {
+        width: root.width;
+        height: root.height;
+        title: "Minisign keys";
+        dialog-width: 560px;
+        scrim-cancels: true;
+        enter-accepts: false;
+        opening => { root.opening(); }
+        cancelled => { root.closed(); }
+        Text {
+            text: "Signatures beside a file (.minisig, .sig) are checked with these keys. VibeWare's own key is built in; add another publisher's to check theirs.";
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.ink-2;
+        }
+        VerticalLayout {
+            for k[i] in root.keys: KeyLine {
+                key: k;
+                remove => { root.remove(i); }
+            }
+        }
+        name-field := Field {
+            label: "NAME";
+            a11y-name: "Key name";
+            placeholder: "whose key it is";
+            text <=> root.name;
+            init => { self.focus-input(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Field {
+                label: "KEY";
+                a11y-name: "Public key";
+                placeholder: "RW…, or the whole minisign.pub";
+                mono: true;
+                text <=> root.key-text;
+                invalid: root.error != "";
+                accepted => { root.add(); }
+            }
+            Button { text: "Add"; icon: Icons.plus; enabled: root.name != "" && root.key-text != ""; clicked => { root.add(); } }
+        }
+        if root.error != "": Text {
+            text: root.error;
+            wrap: word-wrap;
+            min-height: self.preferred-height; // in an `if` row (Slint 1.18.1 measures it as one line)
+            font-size: Type.small;
+            color: Theme.danger-text;
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button { text: "Close"; kind: ButtonKind.primary; clicked => { root.closed(); } }
+        }
+    }
+}
+
+// A question with two answers: Cancel, or the action.
+export component ConfirmDialog {
+    in property <string> title;
+    in property <string> body;
+    in property <string> ok-text;
+    callback accepted();
+    callback cancelled();
+    callback opening();
+    Dialog {
+        width: root.width;
+        height: root.height;
+        title: root.title;
+        dialog-width: 420px;
+        // Its action overwrites (Replace SHA256SUMS): Enter does not press it, only a click or
+        // the focused button does (copy-ux M5).
+        enter-accepts: false;
+        opening => { root.opening(); }
+        cancelled => { root.cancelled(); }
+        accepted => { root.accepted(); }
+        Text {
+            text: root.body;
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.ink-2;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: "Cancel"; kind: ButtonKind.ghost; clicked => { root.cancelled(); } }
+            Button { text: root.ok-text; kind: ButtonKind.primary; clicked => { root.accepted(); } }
+        }
+    }
+}

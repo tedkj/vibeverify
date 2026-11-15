@@ -1,0 +1,537 @@
+// VibeVerify's main window. Layout and drawing only; every decision is made in Rust.
+
+import { Theme, Type, Icons, Icon, Chamfer, IconButton, Button, ButtonKind, TipLayer, Toast, ToastKind, Field } from "@vibeware";
+import { Brand, AboutDialog, CheckRow } from "brand.slint";
+import { HashLine, DiffLine, ListRow, KeyRow, CertLine, CertItem, CertLink, Tones } from "types.slint";
+import { AppIcons } from "parts.slint";
+import { OneView } from "one.slint";
+import { ListPane } from "table.slint";
+import { CertView } from "cert.slint";
+import { KeysDialog, ConfirmDialog } from "dialogs.slint";
+
+export { HashLine, DiffLine, ListRow, KeyRow, CertLine, CertItem, CertLink }
+
+export struct ToastItem {
+    id: int,
+    text: string,
+    kind: ToastKind,
+    action: string,
+}
+
+// Nothing open yet: the drop zone, Browse, and a field for a hash to compare with what comes.
+component EmptyView inherits Rectangle {
+    in property <string> pre-text;
+    in property <int> pre-seq;
+    in property <string> pre-status;
+    in property <int> pre-tone;
+    in property <bool> inert;
+    callback browse();
+    callback browse-sums();
+    callback inspect-cert();
+    callback pre-edited(string);
+    callback pre-paste();
+
+    changed pre-seq => {
+        pre-field.text = root.pre-text;
+    }
+
+    background: Theme.surface;
+    VerticalLayout {
+        alignment: center;
+        padding: 20px;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: min(560px, root.width - 40px);
+                spacing: 10px;
+                Chamfer {
+                    height: 220px;
+                    cut: Theme.cut;
+                    fill: Theme.bg;
+                    stroke: Theme.line-strong;
+                    accessible-role: groupbox;
+                    accessible-label: "Drop zone";
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Icon { path: Icons.download; size: 32px; tint: Theme.ink-3; }
+                        }
+                        Text { text: "Drop a file to verify it"; font-size: Type.body; font-weight: Type.strong; color: Theme.ink; horizontal-alignment: center; }
+                        Text {
+                            text: "Or several files, a folder, a checksum file to check every file it lists, or a certificate file to see what is in it.";
+                            font-size: Type.small;
+                            color: Theme.ink-3;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                            min-height: self.preferred-height; // the window shows this view through `if` (Slint 1.18.1)
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            padding-top: 6px;
+                            Button { text: "Browse…"; icon: Icons.folder-open; kind: ButtonKind.primary; tooltip: "Open files to verify (Ctrl+O)"; inert: root.inert; clicked => { root.browse(); } }
+                            Button { text: "Check a checksum file…"; icon: AppIcons.sums; tooltip: "Open SHA256SUMS or another list and check every file in it"; inert: root.inert; clicked => { root.browse-sums(); } }
+                            Button { text: "Inspect a certificate…"; icon: AppIcons.cert; tooltip: "Open a certificate, request, key, P7B or PFX file and see what is in it"; inert: root.inert; clicked => { root.inspect-cert(); } }
+                        }
+                    }
+                }
+                Rectangle { height: 8px; }
+                Text { text: "or paste a hash first"; font-family: Type.mono; font-size: Type.small; color: Theme.ink-3; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    pre-field := Field {
+                        a11y-name: "Hash to compare";
+                        placeholder: "the publisher's SHA-256, SHA-512, SHA-1 or MD5";
+                        mono: true;
+                        text: root.pre-text;
+                        invalid: root.pre-tone == 4;
+                        inert: root.inert;
+                        edited(t) => { root.pre-edited(t); }
+                    }
+                    Button { text: "Paste"; icon: AppIcons.paste; tooltip: "Paste a hash (Ctrl+V)"; inert: root.inert; clicked => { root.pre-paste(); } }
+                }
+                Text {
+                    text: root.pre-status;
+                    font-size: Type.small;
+                    color: root.pre-tone == 0 ? Theme.ink-3 : Theme.as-text(Tones.ink(root.pre-tone));
+                    wrap: word-wrap;
+                    min-height: self.preferred-height; // the window shows this view through `if` (Slint 1.18.1)
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "VibeVerify";
+    icon: @image-url("../assets/app-128.png");
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 720px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-family: Type.ui;
+    default-font-size: Type.small;
+    default-font-weight: Type.regular;
+
+    in property <string> version;
+    in property <string> status-left;
+    in property <string> status-right;
+    in property <[ToastItem]> toasts;
+    in-out property <bool> about-open;
+    // About's version line and its install check (the controller's words and states).
+    in property <string> about-line;
+    in property <[CheckRow]> check-rows;
+    in property <bool> checking;
+    in property <bool> checked;
+    // 0 nothing open, 1 one file, 2 many files, 3 a certificate file.
+    in property <int> view;
+    in property <bool> drop-hover;
+    in property <bool> can-back;
+    in property <bool> opening;
+
+    // Nothing open: a hash to compare with what comes.
+    in property <string> pre-text;
+    in property <int> pre-seq;
+    in property <string> pre-status;
+    in property <int> pre-tone;
+
+    // One file.
+    in property <int> v-tone;
+    in property <string> v-title;
+    in property <string> v-detail;
+    in property <string> f-name;
+    in property <string> f-path;
+    // The open file is named as a certificate file (Inspect as certificate is offered).
+    in property <bool> f-is-cert;
+    in property <string> f-folder;
+    in property <string> f-size;
+    in property <[HashLine]> hashes;
+    in property <bool> hashing;
+    in property <float> hash-progress;
+    in property <string> hash-progress-text;
+    in property <bool> sha512;
+    in property <bool> sha1;
+    in property <bool> md5;
+    in property <string> expected-text;
+    in property <int> expected-seq;
+    in property <string> expected-status;
+    in property <int> expected-tone;
+    in property <[DiffLine]> diff;
+    in property <string> sig-text;
+    in property <int> sig-tone;
+    in property <bool> sig-unknown-key;
+    in property <string> win-text;
+    in property <int> win-tone;
+    in property <string> from-text;
+    in property <string> from-detail;
+
+    // A certificate file.
+    in property <int> c-tone;
+    in property <string> c-title;
+    in property <string> c-detail;
+    in property <string> c-name;
+    in property <string> c-path;
+    in property <string> c-folder;
+    in property <string> c-summary;
+    in property <bool> c-password-needed;
+    in-out property <string> c-password-text;
+    in property <string> c-password-status;
+    in property <int> c-password-tone;
+    in property <[CertItem]> c-items;
+    in property <[CertLine]> c-lines;
+    in property <bool> c-has-chain;
+    in property <[CertLink]> c-links;
+    in property <string> c-chain-status;
+    in property <int> c-chain-tone;
+    in property <bool> c-can-online;
+    in property <bool> c-has-key-line;
+    in property <string> c-key-text;
+    in property <int> c-key-tone;
+    in property <string> c-notes;
+
+    // Many files.
+    in property <[ListRow]> rows;
+    in property <string> list-title;
+    in property <string> s-files;
+    in property <string> s-verified;
+    in property <string> s-verified-caption: "MATCHED";
+    in property <int> s-verified-tone;
+    in property <string> list-note;
+    in property <int> list-note-tone;
+    in property <string> s-mismatch;
+    in property <string> s-missing;
+    in property <float> list-progress: -2;
+    in property <bool> list-busy;
+    in property <bool> can-create;
+    in property <string> hash-head: "SHA-256";
+
+    // Dialogs.
+    in-out property <bool> keys-open;
+    in property <[KeyRow]> keys;
+    in-out property <string> key-name;
+    in-out property <string> key-text;
+    in property <string> key-error;
+    in-out property <bool> confirm-open;
+    in property <string> confirm-title;
+    in property <string> confirm-body;
+    in property <string> confirm-ok;
+
+    out property <bool> dialog-open: root.about-open || root.keys-open || root.confirm-open;
+    property <bool> inert: root.dialog-open;
+
+    callback toggle-theme();
+    // About: "Check this install" pressed (the controller runs it on a worker, once at a time),
+    // and the website link.
+    callback check-install();
+    callback open-site();
+    callback toast-action(int);
+    callback toast-dismissed(int);
+    // The last dialog closed: the toasts that waited behind it get their full time again.
+    callback dialogs-closed();
+    callback copy-text(string) -> bool;
+    callback browse();
+    callback browse-sums();
+    callback close-file();
+    callback back();
+    callback again();
+    callback stop();
+    callback pre-edited(string);
+    callback pre-paste();
+    callback expected-edited(string);
+    callback expected-paste();
+    callback hash-toggled(int, bool);
+    callback reveal();
+    callback open-keys();
+    callback key-add();
+    callback key-remove(int);
+    callback keys-closed();
+    callback create-sums();
+    callback copy-list() -> bool;
+    callback row-open(int);
+    callback confirm-accepted();
+    callback confirm-cancelled();
+    callback inspect-cert();
+    callback hash-file();
+    callback inspect-as-cert();
+    callback cert-select(int);
+    callback cert-password(string);
+    callback cert-online();
+    callback cert-match-key();
+    callback cert-copy-details() -> bool;
+    // Keys nothing else took: text, ctrl, shift.
+    callback window-key(string, bool, bool) -> bool;
+
+    public function focus-expected() {
+        one.focus-expected();
+    }
+
+    changed dialog-open => {
+        if (!self.dialog-open) {
+            root.dialogs-closed();
+            keys.focus();
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        // The window's key catcher is no Tab stop: a Tab past a dialog's last button must not land
+        // here, where Escape would not reach the dialog (About v2 has three stops; 2026-11-04).
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if (!root.dialog-open && root.window-key(e.text, e.modifiers.control, e.modifiers.shift)) {
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            // ---- the bar ----
+            Rectangle {
+                height: 48px;
+                background: Theme.bg;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Brand { horizontal-stretch: 0; }
+                    Rectangle { width: 10px; }
+                    if root.can-back: VerticalLayout {
+                        alignment: center;
+                        Button { text: "Back to the list"; icon: AppIcons.back; kind: ButtonKind.ghost; inert: root.inert; clicked => { root.back(); } }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.view == 3: VerticalLayout {
+                        alignment: center;
+                        Button { text: "Hash this file"; icon: AppIcons.digest; kind: ButtonKind.ghost; tooltip: "Check it as a download: its hashes, signatures and where it came from"; inert: root.inert; clicked => { root.hash-file(); } }
+                    }
+                    if root.view != 0: VerticalLayout {
+                        alignment: center;
+                        Button { text: "Check again"; icon: Icons.refresh; kind: ButtonKind.ghost; tooltip: "Read it all again (once a download has finished, say)"; inert: root.inert; clicked => { root.again(); } }
+                    }
+                    if root.view != 0: VerticalLayout {
+                        alignment: center;
+                        Button { text: "Close"; label: "Close the file"; icon: Icons.x; kind: ButtonKind.ghost; tooltip: "Close it"; inert: root.inert; clicked => { root.close-file(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { text: "Open"; icon: Icons.folder-open; tooltip: "Open files to verify (Ctrl+O)"; inert: root.inert; clicked => { root.browse(); } }
+                    }
+                    Rectangle { width: 4px; }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { icon: Icons.key; label: "Keys"; tooltip: "Minisign keys"; inert: root.inert; clicked => { root.open-keys(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { icon: Icons.theme; label: "Theme"; tooltip: Theme.dark ? "Light theme" : "Dark theme"; inert: root.inert; clicked => { root.toggle-theme(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { icon: Icons.info; label: "About"; tooltip: "About VibeVerify"; inert: root.inert; clicked => { root.about-open = true; } }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+
+            // ---- the work area ----
+            Rectangle {
+                vertical-stretch: 1;
+                if root.view == 0: EmptyView {
+                    pre-text: root.pre-text;
+                    pre-seq: root.pre-seq;
+                    pre-status: root.pre-status;
+                    pre-tone: root.pre-tone;
+                    inert: root.inert;
+                    browse => { root.browse(); }
+                    browse-sums => { root.browse-sums(); }
+                    inspect-cert => { root.inspect-cert(); }
+                    pre-edited(t) => { root.pre-edited(t); }
+                    pre-paste => { root.pre-paste(); }
+                }
+                one := OneView {
+                    visible: root.view == 1;
+                    tone: root.v-tone;
+                    title: root.v-title;
+                    detail: root.v-detail;
+                    name: root.f-name;
+                    path: root.f-path;
+                    is-cert: root.f-is-cert;
+                    folder: root.f-folder;
+                    size: root.f-size;
+                    hashes: root.hashes;
+                    hashing: root.hashing;
+                    progress: root.hash-progress;
+                    progress-text: root.hash-progress-text;
+                    sha512: root.sha512;
+                    sha1: root.sha1;
+                    md5: root.md5;
+                    expected: root.expected-text;
+                    expected-seq: root.expected-seq;
+                    expected-status: root.expected-status;
+                    expected-tone: root.expected-tone;
+                    diff: root.diff;
+                    sig: root.sig-text;
+                    sig-tone: root.sig-tone;
+                    sig-unknown-key: root.sig-unknown-key;
+                    win: root.win-text;
+                    win-tone: root.win-tone;
+                    from: root.from-text;
+                    from-detail: root.from-detail;
+                    inert: root.inert || root.view != 1;
+                    copy-text(t) => { root.copy-text(t) }
+                    reveal => { root.reveal(); }
+                    stop => { root.stop(); }
+                    hash-toggled(i, v) => { root.hash-toggled(i, v); }
+                    expected-edited(t) => { root.expected-edited(t); }
+                    expected-paste => { root.expected-paste(); }
+                    open-keys => { root.open-keys(); }
+                    inspect-as-cert => { root.inspect-as-cert(); }
+                }
+                if root.view == 2: ListPane {
+                    rows: root.rows;
+                    title: root.list-title;
+                    files: root.s-files;
+                    verified: root.s-verified;
+                    verified-caption: root.s-verified-caption;
+                    verified-tone: root.s-verified-tone;
+                    note: root.list-note;
+                    note-tone: root.list-note-tone;
+                    mismatch: root.s-mismatch;
+                    missing: root.s-missing;
+                    progress: root.list-progress;
+                    busy: root.list-busy;
+                    can-create: root.can-create;
+                    hash-head: root.hash-head;
+                    inert: root.inert;
+                    create => { root.create-sums(); }
+                    copy-list => { root.copy-list() }
+                    stop => { root.stop(); }
+                    open-row(i) => { root.row-open(i); }
+                }
+                if root.view == 3: CertView {
+                    tone: root.c-tone;
+                    title: root.c-title;
+                    detail: root.c-detail;
+                    name: root.c-name;
+                    path: root.c-path;
+                    folder: root.c-folder;
+                    summary: root.c-summary;
+                    password-needed: root.c-password-needed;
+                    password-text <=> root.c-password-text;
+                    password-status: root.c-password-status;
+                    password-tone: root.c-password-tone;
+                    items: root.c-items;
+                    lines: root.c-lines;
+                    has-chain: root.c-has-chain;
+                    links: root.c-links;
+                    chain-status: root.c-chain-status;
+                    chain-tone: root.c-chain-tone;
+                    can-online: root.c-can-online;
+                    has-key-line: root.c-has-key-line;
+                    key-text: root.c-key-text;
+                    key-tone: root.c-key-tone;
+                    notes: root.c-notes;
+                    inert: root.inert;
+                    copy-text(t) => { root.copy-text(t) }
+                    copy-details => { root.cert-copy-details() }
+                    reveal => { root.reveal(); }
+                    select(i) => { root.cert-select(i); }
+                    password(t) => { root.cert-password(t); }
+                    online => { root.cert-online(); }
+                    match-key => { root.cert-match-key(); }
+                }
+                if root.opening: Rectangle {
+                    background: Theme.surface;
+                    Text { text: "Opening…"; color: Theme.ink-3; font-size: Type.small; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                if root.drop-hover: Rectangle {
+                    border-width: 2px;
+                    border-color: Theme.accent;
+                    background: Theme.accent-soft;
+                    Text {
+                        text: "Drop to verify";
+                        color: Theme.accent;
+                        font-size: Type.body;
+                        font-weight: Type.strong;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // ---- the status line ----
+            Rectangle { height: 1px; background: Theme.line; }
+            Rectangle {
+                height: 26px;
+                background: Theme.bg;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    Text { text: root.status-left; color: Theme.ink-2; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Text { text: root.status-right; font-family: Type.mono; color: Theme.ink-3; vertical-alignment: center; overflow: elide; max-width: 460px; }
+                }
+            }
+        }
+    }
+
+    // Toasts, newest at the bottom, above the status line. Behind an open dialog they stay on
+    // screen (under its scrim) but inert: their buttons are out of the Tab order.
+    VerticalLayout {
+        x: root.width - self.width - 14px;
+        y: root.height - self.height - 40px;
+        width: 380px;
+        height: self.preferred-height;
+        spacing: 8px;
+        for t in root.toasts: Toast {
+            text: t.text;
+            kind: t.kind;
+            action: t.action;
+            inert: root.dialog-open;
+            action-clicked => { root.toast-action(t.id); }
+            dismissed => { root.toast-dismissed(t.id); }
+            copy => { root.copy-text(t.text) }
+        }
+    }
+
+    if root.keys-open: KeysDialog {
+        width: root.width;
+        height: root.height;
+        keys: root.keys;
+        name <=> root.key-name;
+        key-text <=> root.key-text;
+        error: root.key-error;
+        add => { root.key-add(); }
+        remove(i) => { root.key-remove(i); }
+        closed => { root.keys-closed(); }
+    }
+
+    if root.confirm-open: ConfirmDialog {
+        width: root.width;
+        height: root.height;
+        title: root.confirm-title;
+        body: root.confirm-body;
+        ok-text: root.confirm-ok;
+        accepted => { root.confirm-accepted(); }
+        cancelled => { root.confirm-cancelled(); }
+    }
+
+    if root.about-open: AboutDialog {
+        width: root.width;
+        height: root.height;
+        line: root.about-line;
+        rows: root.check-rows;
+        checking: root.checking;
+        checked: root.checked;
+        check => { root.check-install(); }
+        open-site => { root.open-site(); }
+        closed => { root.about-open = false; }
+    }
+
+    TipLayer {}
+
+    init => { keys.focus(); }
+}

@@ -1,0 +1,69 @@
+// The data the window shows, as Rust hands it over. Rust owns every decision; these only carry.
+// Tones (status colours): 0 neutral, 1 busy, 2 ok, 3 warn, 4 danger.
+
+import { Theme } from "@vibeware";
+
+// A computed hash: its name and the value (SHA-512 comes in two lines).
+export struct HashLine {
+    label: string,
+    value: string,
+    // What Copy copies (the value in one line).
+    copy: string,
+    weak: bool,
+}
+
+// A mismatch shown character by character: a line of a value and the marks under it.
+export struct DiffLine {
+    label: string,
+    text: string,
+    marks: string,
+}
+
+// One file of the many-files table. status: the word; tone: its colour.
+export struct ListRow {
+    name: string,
+    size: string,
+    hash: string,
+    status: string,
+    tone: int,
+    // The row's detail for screen readers and the tooltip (why it failed).
+    note: string,
+}
+
+// A minisign key in the Keys dialog.
+export struct KeyRow {
+    name: string,
+    id: string,
+    line: string,
+    builtin: bool,
+}
+
+// A line of the certificate view: its label, the value (cleaned), its tone, what Copy copies
+// ("" for no Copy button) and its name for screen readers.
+export struct CertLine {
+    label: string,
+    value: string,
+    tone: int,
+    copy: string,
+    a11y: string,
+}
+
+// A certificate or request of a file with several (IN THE FILE).
+export struct CertItem {
+    title: string,
+    detail: string,
+    tone: int,
+    selected: bool,
+}
+
+// A link of a chain, end-entity first.
+export struct CertLink {
+    text: string,
+    tone: int,
+}
+
+export global Tones {
+    pure public function ink(t: int) -> color {
+        t == 2 ? Theme.ok : t == 3 ? Theme.warn : t == 4 ? Theme.danger : t == 1 ? Theme.accent : Theme.ink-2
+    }
+}
