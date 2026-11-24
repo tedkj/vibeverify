@@ -276,7 +276,7 @@ const START: Cmd = Cmd {
     examples: &["start check D:\\Archive\\2025 --limit 200"],
     result: "summary; run { id, file, pid, pid_started (the process's start, ms since 1970: with pid it names the process) }. start answers only once the background copy holds its place, so ok means the run has begun.",
     notes: &[
-        "A background copy of VibeVerify-cli.exe does the work (no window, not tied to the caller). Its file holds state (waiting | running | done | stopped | failed), run, progress { files_done, files_total, bytes_done, bytes_total } and, once done, answer: the command's own result as it answers in the foreground. It is rewritten whole at least every 5 seconds; while the run goes it holds counts only. Run files live in the app's runs folder (or at start's --out) and go after 30 days.",
+        "A background copy of VibeVerify-cli.exe does the work (no window, not tied to the caller). Its file holds state (waiting | running | done | stopped | failed), run, progress { files_done, files_total, bytes_done, bytes_total } and, once done, answer: the command's own result as it answers in the foreground. It is rewritten whole at least every 5 seconds; while the run goes it holds counts only. Run files live in the app's runs folder (or at start's --out) and go after 30 days. While a run is going its file is replaced whole now and then: a reader that finds it missing for an instant should try once more. A link at VibeVerify's own runs folder refuses background runs (error.state link).",
         "At most 4 runs go on at once: at the cap start is refused with error busy (state cap) and the live run ids in error.items.",
     ],
     ..core::START
@@ -319,8 +319,9 @@ const DETACHED: Cmd = Cmd {
 const STATES: &[&str] = &[
     "needs_window", "online_only", "is_folder", "not_a_folder", "no_key", "key_file_pfx", "has_list", "list_unreadable", "skipped", "unreadable", "changed_since", "changed_while_reading", "too_many",
     // The guard's walk (A-Verify-1): a folder on another machine, a name that is not one plain
-    // name, too many junctions on the way (an online-only folder is `online_only`).
-    "network", "odd_name", "too_deep",
+    // name, too many junctions on the way (an online-only folder is `online_only`; a runs folder
+    // that is a cloud placeholder is the run module's `placeholder`).
+    "network", "odd_name", "too_deep", "placeholder",
     "not_finished", "not_run_file", "ended_unfinished", "waiting", "running", "done", "stopped", "failed", "gone", "cap", "live_run", "relative_place", "bad_body", "bad_name", "bad_config", "bad_settle", "ended_at_start", "lock_broken", "slot_broken", "moved",
     "needs_admin", "not_begun", "not_ended", "not_ours", "not_prepared", "other_build", "pending", "place_refused", "place_unpinned", "record_broken",
 ];
@@ -733,7 +734,7 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
         Line::Detached { id, file, job } => return detached(id, file, job, svc),
         Line::Status(arg) => status(&arg, svc),
         Line::Stop(id) => return stop(&id, svc),
-        Line::Runs(limit) => Ok(runs(limit, svc)),
+        Line::Runs(limit) => runs(limit, svc),
     };
     match r {
         Ok(j) => Outcome::ok(j),
@@ -3591,11 +3592,13 @@ fn stop_said(state: Option<&str>) -> String {
     }
 }
 
-fn runs(limit: usize, svc: &Services) -> J {
+fn runs(limit: usize, svc: &Services) -> Result<J, Failure> {
     let cfg = svc.runs_config();
     let mut going = 0;
     let host = RunHost { svc };
-    let listing = cli_runs::list(&cfg, &host, limit, |id, file, run, held| {
+    // A runs folder that cannot be held as itself (a link) is refused, never listed as empty; one
+    // that is not there is no runs.
+    let listing = cli_runs::list_checked(&cfg, &host, limit, |id, file, run, held| {
         // A going run whose copy is gone is settled as it is listed (`settle_dead`: failed).
         let rewritten = run.stale(held) && run.pid.is_some() && matches!(settle_dead(&cfg, &host, id), Some(cli_runs::Settle::Rewritten(_)));
         let run = if rewritten { cli_runs::read_run(&cfg, &host, file).ok()? } else { run };
@@ -3603,10 +3606,10 @@ fn runs(limit: usize, svc: &Services) -> J {
         let d = run_doc_of(&run.doc, &cfg).filter(|d| d.run.id == id)?;
         going += usize::from(run.going && !stale);
         Some(obj! { "id" => id, "file" => core::lossy_os(shown_place(file, svc).as_os_str()).0, "state" => d.state.word(), "stale" => stale, "command" => d.run.command, "summary" => d.summary() })
-    });
+    })?;
     let summary = match (listing.total, listing.rows.len()) {
         (0, _) => "There are no runs.".to_string(),
         (t, n) => format!("{t} run{}; the newest {n} listed, {going} of them going on.", if t == 1 { "" } else { "s" }),
     };
-    J::result(summary, vec![("runs", J::Arr(listing.rows)), ("runs_total", J::from(listing.total)), ("more", J::from(listing.more)), ("skipped", J::from(listing.skipped))])
+    Ok(J::result(summary, vec![("runs", J::Arr(listing.rows)), ("runs_total", J::from(listing.total)), ("more", J::from(listing.more)), ("skipped", J::from(listing.skipped))]))
 }
