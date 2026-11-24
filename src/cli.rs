@@ -187,7 +187,74 @@ pub struct FileFacts {
 /// the code signature takes no such flag and runs to its end). `Err`: the file could not even be
 /// looked at.
 pub fn file_facts(p: &Path, expected: Option<(Expected, Source)>, keys: &[Key], extra: &[Algo], cancel: &AtomicBool) -> Result<FileFacts, String> {
-    let g = inspect::gather(p)?;
+    file_facts_by(&ByName, p, expected, keys, extra, cancel)
+}
+
+/// How the checks reach the files they read. `--check` reaches them by name (`ByName`: the
+/// engine's own functions, as the window reads them); the command line companion reaches every
+/// one through its guard (folders walked step by step, nothing followed, files read through the
+/// folder's handle). What is judged from what is read is the same either way.
+pub trait Reach: Sync {
+    /// What is known before the bytes are read (`inspect::gather`).
+    fn gather(&self, p: &Path) -> Result<inspect::Gathered, String>;
+    /// Whether the folder `dir` is case-sensitive (`host::case_sensitive`).
+    fn case_sensitive(&self, dir: &Path) -> bool;
+    /// The checksum file's own signature (`sums::list_signature`).
+    fn list_signature(&self, list: &Path, keys: &[Key], still_gives: &dyn Fn(&expected::Sums) -> bool) -> Option<Outcome>;
+    /// Windows' code signature, and the revision of the file it is for (`authenticode::check`).
+    fn windows(&self, p: &Path) -> (crate::authenticode::Verdict, Option<crate::hash::FileStamp>);
+    /// One pass over the bytes: hashes, and a signature checked on the way (`inspect::pass`).
+    fn pass(&self, p: &Path, exact_name: Option<&str>, algos: &[Algo], sig: Option<&str>, keys: &[Key], cancel: &AtomicBool) -> inspect::Pass;
+    /// The files under `dir` (`sums::list`; `listed`: also into online-only folders that list
+    /// names files in, `sums::list_for`).
+    fn list(&self, dir: &Path, leave: &[String], listed: Option<&expected::Sums>, cancel: &AtomicBool) -> Result<sums::Listing, String>;
+    /// One listed file hashed with `algo` (`hash::hash_file`); `Err`: it is not opened at all
+    /// (refused, with a word saying why; or not checked: a limit of the run was reached).
+    fn hash(&self, path: &Path, algo: Algo, cancel: &AtomicBool) -> Result<Result<crate::hash::Hashed, crate::hash::HashError>, Unhashed>;
+}
+
+/// Why a listed file was not hashed at all (`Reach::hash`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unhashed {
+    /// It is not opened: a word saying why (the command line's guard).
+    Refused(String),
+    /// A limit of the run was reached first (the command line's row cap): not looked at.
+    NotChecked,
+}
+
+/// The files reached by name, as the window reads them (`--check`).
+pub struct ByName;
+
+impl Reach for ByName {
+    fn gather(&self, p: &Path) -> Result<inspect::Gathered, String> {
+        inspect::gather(p)
+    }
+    fn case_sensitive(&self, dir: &Path) -> bool {
+        crate::host::case_sensitive(dir)
+    }
+    fn list_signature(&self, list: &Path, keys: &[Key], still_gives: &dyn Fn(&expected::Sums) -> bool) -> Option<Outcome> {
+        sums::list_signature(list, keys, still_gives).map(|(o, _)| o)
+    }
+    fn windows(&self, p: &Path) -> (crate::authenticode::Verdict, Option<crate::hash::FileStamp>) {
+        crate::authenticode::check(p)
+    }
+    fn pass(&self, p: &Path, exact_name: Option<&str>, algos: &[Algo], sig: Option<&str>, keys: &[Key], cancel: &AtomicBool) -> inspect::Pass {
+        inspect::pass(p, exact_name, algos, sig, keys, cancel, &mut |_, _| {})
+    }
+    fn list(&self, dir: &Path, leave: &[String], listed: Option<&expected::Sums>, cancel: &AtomicBool) -> Result<sums::Listing, String> {
+        match listed {
+            Some(s) => sums::list_for(dir, leave, s, cancel),
+            None => sums::list(dir, leave, cancel),
+        }
+    }
+    fn hash(&self, path: &Path, algo: Algo, cancel: &AtomicBool) -> Result<Result<crate::hash::Hashed, crate::hash::HashError>, Unhashed> {
+        Ok(crate::hash::hash_file(path, &[algo], None, cancel, &mut |_, _| {}))
+    }
+}
+
+/// `file_facts`, the files reached by `reach`.
+pub fn file_facts_by(reach: &dyn Reach, p: &Path, expected: Option<(Expected, Source)>, keys: &[Key], extra: &[Algo], cancel: &AtomicBool) -> Result<FileFacts, String> {
+    let g = reach.gather(p)?;
     let mut facts = Facts::new(&g.name);
     facts.expected = match (&expected, &g.sidecar) {
         (Some(e), _) => Some(e.clone()),
@@ -196,7 +263,8 @@ pub fn file_facts(p: &Path, expected: Option<(Expected, Source)>, keys: &[Key], 
     };
     // The checksum file's own signature, over bytes that still give this file the value compared.
     if let Some((e, Source::File(list))) = &facts.expected {
-        facts.list_sig = sums::list_signature(list, keys, &|s| sums::gives(p, list, s, e)).map(|(o, _)| o);
+        let exact = p.parent().is_some_and(|d| reach.case_sensitive(d));
+        facts.list_sig = reach.list_signature(list, keys, &|s| sums::gives_in(p, list, s, e, exact));
     }
     facts.expected_unread = g.sidecar_unread.clone();
     let mut algos = vec![Algo::Sha256];
@@ -215,8 +283,8 @@ pub fn file_facts(p: &Path, expected: Option<(Expected, Source)>, keys: &[Key], 
         _ => None,
     };
     let windows = std::thread::scope(|s| {
-        let w = s.spawn(|| crate::authenticode::check(p));
-        let pass = inspect::pass(p, g.exact_name.as_deref(), &algos, sig.as_deref(), keys, cancel, &mut |_, _| {});
+        let w = s.spawn(|| reach.windows(p));
+        let pass = reach.pass(p, g.exact_name.as_deref(), &algos, sig.as_deref(), keys, cancel);
         facts.sig = match (&g.signature, pass.signature) {
             (SigFile::None, _) => Sig::None,
             (SigFile::Unreadable { why, .. }, _) => Sig::Unreadable(why.clone()),
@@ -301,7 +369,7 @@ fn check_folder(dir: &Path, keys: &[Key]) -> (i32, String) {
 /// MD5 or SHA-1), else intact (exit 3).
 pub fn check_list(dir: &Path, sums_path: &Path, s: &expected::Sums, keys: &[Key]) -> (i32, String) {
     let mut out = format!("{}\n", crate::host::shown(sums_path));
-    let f = match list_facts(dir, sums_path, s, keys, true, &|_| None, &AtomicBool::new(false), &mut |_| {}) {
+    let f = match list_facts(&ByName, dir, sums_path, s, keys, true, &AtomicBool::new(false), &mut |_| {}) {
         Ok(f) => f,
         Err(e) => return (2, format!("{out}  error     {e}\n")),
     };
@@ -321,6 +389,7 @@ pub fn check_list(dir: &Path, sums_path: &Path, s: &expected::Sums, keys: &[Key]
             ItemState::Missing => format!("  MISSING    {rel}\n"),
             ItemState::Refused(why) => format!("  REFUSED    {rel} ({why})\n"),
             ItemState::NotListed => format!("  NOT LISTED {rel}\n"),
+            ItemState::NotChecked => format!("  NOT CHECKED {rel}\n"),
         });
     }
     let shown = crate::minisign::clean(&f.name, 200);
@@ -348,6 +417,8 @@ pub enum ItemState {
     Refused(String),
     /// There, not listed.
     NotListed,
+    /// Listed and there, never looked at: the check stopped first (`ListFacts::not_checked`).
+    NotChecked,
 }
 
 /// One file of a list check that is not a match: its path relative to the list's folder (`/`
@@ -384,6 +455,9 @@ pub struct ListFacts {
     pub unreadable: usize,
     /// Lines naming a path VibeVerify will not follow.
     pub refused: usize,
+    /// Listed files there never looked at: the check was stopped first, or a limit of the run was
+    /// reached (the command line's deadline and row cap; `--check` and the window never stop).
+    pub not_checked: usize,
     /// Matches by MD5 or SHA-1.
     pub weak: usize,
     /// The list's own minisign signature, over the very lines checked; None: none beside it.
@@ -398,9 +472,9 @@ pub struct ListFacts {
 }
 
 /// Every file a checksum list names in `dir` (and the files there it does not name), checked, as
-/// facts. `refuse(path)`: asked of each listed file the folder's own listing found, before it is
-/// opened; Some(why) leaves it unopened and refused (the command line's path rule; `--check` and
-/// the window refuse none). `cancel` stops the walk and the hashing between files and blocks;
+/// facts, every file reached by `reach`: the folder listed and each listed file hashed by it, or
+/// left unopened and refused when it says why (the command line's guard; `--check` and the window
+/// refuse none). `cancel` stops the walk and the hashing between files and blocks;
 /// `progress` hears after each file hashed. `online`: go into online-only cloud folders the list
 /// names, as the window does (X15R2BC-3: listing one fetches its listing); without it such a
 /// folder is not gone into and the files the list names in it are refused as `online_only`
@@ -408,19 +482,19 @@ pub struct ListFacts {
 /// `Err`: the folder could not be listed (or the walk was stopped: "Stopped").
 #[allow(clippy::too_many_arguments)]
 pub fn list_facts(
+    reach: &dyn Reach,
     dir: &Path,
     sums_path: &Path,
     s: &expected::Sums,
     keys: &[Key],
     online: bool,
-    refuse: &dyn Fn(&Path) -> Option<String>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(ListProgress),
 ) -> Result<ListFacts, String> {
     use std::sync::atomic::Ordering;
     let name = sums_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let leave = sums::own_files(&name);
-    let listing = if online { sums::list_for(dir, &leave, s, cancel)? } else { sums::list(dir, &leave, cancel)? };
+    let listing = reach.list(dir, &leave, online.then_some(s), cancel)?;
     // The folders left out as online only (`rel/`, as the walk records them).
     let cloud: Vec<String> = listing.skipped.iter().filter(|(_, why)| why.starts_with("online only")).map(|(r, _)| sums::key(Path::new(r.trim_end_matches('/')))).collect();
     let in_cloud = |rel: &str| {
@@ -434,7 +508,7 @@ pub fn list_facts(
             p => p,
         })
         .collect();
-    let mut f = ListFacts { name, items: Vec::new(), matched: 0, mismatch: 0, missing: 0, not_listed: 0, unreadable: 0, refused: 0, weak: 0, sig: None, verdict: None, stopped: false, code: 2 };
+    let mut f = ListFacts { name, items: Vec::new(), matched: 0, mismatch: 0, missing: 0, not_listed: 0, unreadable: 0, refused: 0, not_checked: 0, weak: 0, sig: None, verdict: None, stopped: false, code: 2 };
     let mut at = ListProgress::default();
     for p in &plan {
         if let Planned::Check { size, .. } = p {
@@ -444,18 +518,34 @@ pub fn list_facts(
     }
     progress(at);
     for p in plan {
-        if f.stopped {
-            break;
-        }
         match p {
+            // Stopped (or a limit of the run reached): every file still to hash is said, not
+            // checked; the lines that need no reading are judged all the same.
+            Planned::Check { rel, .. } if f.stopped => {
+                f.not_checked += 1;
+                f.items.push(ListItem { rel, state: ItemState::NotChecked });
+            }
             Planned::Check { rel, path, expected, size } => {
-                if let Some(why) = refuse(&path) {
-                    f.refused += 1;
-                    f.items.push(ListItem { rel, state: ItemState::Refused(why) });
-                    continue;
-                }
-                match crate::hash::hash_file(&path, &[expected.algo], None, cancel, &mut |_, _| {}) {
-                    Err(crate::hash::HashError::Cancelled) => f.stopped = true,
+                let hashed = match reach.hash(&path, expected.algo, cancel) {
+                    Ok(h) => h,
+                    Err(Unhashed::Refused(why)) => {
+                        f.refused += 1;
+                        f.items.push(ListItem { rel, state: ItemState::Refused(why) });
+                        continue;
+                    }
+                    Err(Unhashed::NotChecked) => {
+                        f.stopped = true;
+                        f.not_checked += 1;
+                        f.items.push(ListItem { rel, state: ItemState::NotChecked });
+                        continue;
+                    }
+                };
+                match hashed {
+                    Err(crate::hash::HashError::Cancelled) => {
+                        f.stopped = true;
+                        f.not_checked += 1;
+                        f.items.push(ListItem { rel, state: ItemState::NotChecked });
+                    }
                     Ok(h) if h.get(expected.algo).is_some_and(|d| expected::compare(&expected, d).matches) => {
                         f.matched += 1;
                         f.weak += usize::from(expected.algo.weak());
@@ -491,7 +581,7 @@ pub fn list_facts(
     }
     f.stopped |= cancel.load(Ordering::Relaxed) && at.files_done < at.files_total;
     // The list's own signature, over the very lines checked (a list changed since does not count).
-    f.sig = sums::list_signature(sums_path, keys, &|now| now == s).map(|(o, _)| o);
+    f.sig = reach.list_signature(sums_path, keys, &|now| now == s);
     let failed = f.mismatch + f.missing + f.unreadable + f.refused + s.skipped_count > 0 || matches!(f.sig, Some(Outcome::Tampered { .. }));
     f.code = if failed {
         1

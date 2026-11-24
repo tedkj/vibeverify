@@ -132,12 +132,35 @@ unsafe fn trust(mut data: windows_sys::Win32::Security::WinTrust::WINTRUST_DATA)
     }
 }
 
-/// A portable executable (exe, dll, sys...): "MZ" at the start.
-fn is_pe(file: &std::fs::File) -> bool {
+/// The furthest a PE header may start (the u32 at 0x3C): real ones sit within the first few
+/// hundred bytes; anything past this is no program file.
+const PE_OFFSET_CAP: u64 = 64 * 1024;
+
+/// A portable executable (exe, dll, sys...): "MZ" at the start AND "PE\0\0" at the offset the
+/// little-endian u32 at 0x3C names (VERIFY3-N-6: Windows reads a file with "MZ" alone, an MSI so
+/// named, by path, so it must be held by name). A short file, an offset past the file or past
+/// `PE_OFFSET_CAP`, or a read error: no portable executable (its name is then held).
+pub fn is_pe(file: &std::fs::File) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = file;
-    let mut b = [0u8; 2];
-    let ok = f.seek(SeekFrom::Start(0)).is_ok() && f.read_exact(&mut b).is_ok() && &b == b"MZ";
+    let mut check = || -> std::io::Result<bool> {
+        let len = f.metadata()?.len();
+        let mut head = [0u8; 0x40];
+        f.seek(SeekFrom::Start(0))?;
+        f.read_exact(&mut head)?;
+        if &head[..2] != b"MZ" {
+            return Ok(false);
+        }
+        let at = u64::from(u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]));
+        if !(0x40..=PE_OFFSET_CAP).contains(&at) || at.saturating_add(4) > len {
+            return Ok(false);
+        }
+        let mut sig = [0u8; 4];
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut sig)?;
+        Ok(&sig == b"PE\0\0")
+    };
+    let ok = check().unwrap_or(false);
     let _ = f.seek(SeekFrom::Start(0));
     ok
 }
@@ -199,10 +222,11 @@ unsafe fn catalog(path: &Path, file: &std::fs::File) -> Option<(u32, Option<Stri
 
 /// Check `path`'s code signature, and say which revision of which file the answer is for (its
 /// size, time and id: SOL-VERIFY-1). Windows reads the file through the handle opened here
-/// (WINTRUST_FILE_INFO's `hFile`, the catalog's `hMemberFile`; the MSI SIP by path, which the
-/// handle holds still, see `open_held`), and the answer holds only when that handle's file is
-/// still the one `path` names, its size and time unchanged (R2-VER-1): else it is an error and
-/// no file is named.
+/// (WINTRUST_FILE_INFO's `hFile`, the catalog's `hMemberFile`; the MSI SIP by path too, see
+/// `open_held`), and the answer holds only when that handle's file is still the one `path` names,
+/// its size and time unchanged (R2-VER-1): else it is an error and no file is named. A portable
+/// executable's handle shares deleting (the person can delete or rename it while it is checked);
+/// every other kind is read by path, so its name is held for the check.
 pub fn check(path: &Path) -> (Verdict, Option<crate::hash::FileStamp>) {
     check_then(path, || {})
 }
@@ -230,27 +254,67 @@ fn check_then(path: &Path, meanwhile: impl FnOnce()) -> (Verdict, Option<crate::
 /// The words for a file another program holds so that it cannot be held still for the check.
 pub const IN_USE: &str = "the file is in use by another program; check it again once that is done (a download still running, for instance)";
 
-/// The handle Windows checks through, opened without FILE_SHARE_DELETE (R3-VER-1): while it is
-/// open nothing can be renamed over the name, nor the file renamed away, so a SIP that reads by
-/// path (the MSI one: the signature from the path, the digest from the handle) sees the same file
-/// as the handle. Reading and writing stay shared (a download still open can be looked at; a
-/// write changes the size or time, which `still_the_one` sees). When another program already holds
-/// the file with delete access the open is refused: a portable executable is then opened shared
-/// (its SIP and the catalog lookup read through the handle only, which the tie covers); any other
-/// kind gets no answer, it is in use.
+/// The handle Windows checks through. Which file Windows reads depends on the kind (measured
+/// 2026-11-24 by calling WinVerifyTrust with the path naming one file and the handle another,
+/// `which_subjects_follow_the_handle`): a portable executable, a script (.ps1, .vbs, .js) and a
+/// catalog (.cat) are read through the handle; an MSI and an MSIX package are read by PATH, the
+/// handle ignored. Only the portable executable is trusted with a shared handle (the kinds Windows
+/// reads by path are many and not all measured; a script that is held costs little). So:
+/// - a portable executable is held shared for reading, writing AND deleting (D-Verify-1): the
+///   person stays free to delete, rename or move it during a long check; the answer is for the
+///   bytes of the handle, and the look after the check (`still_the_one`) ties it to the name;
+/// - every other kind (an MSI or MSIX installer, a script, anything else) is held as before
+///   (R3-VER-1): opened again by path sharing reading and
+///   writing only, the same file as the first handle (by id), so nothing can be renamed over the
+///   name, nor the file renamed away or deleted, while Windows reads it by that name. Another file
+///   swapped in under the name and back during the check (a validly signed MSI vouching for an
+///   unsigned one) is impossible. A program that already holds such a file with delete access
+///   makes it "in use".
+///
+/// A sharing violation (another program holds the file without sharing reading or writing, or
+/// with delete access for a kind that is held) is in use.
 fn open_held(path: &Path) -> Result<std::fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 1;
     const FILE_SHARE_WRITE: u32 = 2;
+    const FILE_SHARE_DELETE: u32 = 4;
     const ERROR_SHARING_VIOLATION: i32 = 32;
-    let words = |e: std::io::Error| crate::host::io_words(&e);
-    match std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path) {
+    let open = |share: u32| match std::fs::OpenOptions::new().read(true).share_mode(share).open(path) {
         Ok(f) => Ok(f),
-        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
-            let f = crate::hash::open(path).map_err(words)?;
-            if is_pe(&f) { Ok(f) } else { Err(IN_USE.into()) }
-        }
-        Err(e) => Err(words(e)),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Err(IN_USE.to_string()),
+        Err(e) => Err(crate::host::io_words(&e)),
+    };
+    let shared = open(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)?;
+    if is_pe(&shared) {
+        return Ok(shared);
+    }
+    // Read by path: the name is pinned for the check, and it must still name the file looked at.
+    let held = open(FILE_SHARE_READ | FILE_SHARE_WRITE)?;
+    match (crate::host::file_id(&shared), crate::host::file_id(&held)) {
+        (Some(a), Some(b)) if a == b => Ok(held),
+        _ => Err(CHANGED.into()),
+    }
+}
+
+/// `check` of a portable executable through a handle the caller opened (the command line opens it
+/// through its folder's handle, never by name): Windows reads a portable executable through the
+/// handle (`open_held`), so nothing is opened by its name; `path` only names it for Windows. The
+/// answer holds only when the handle's size and time are the same after the check; the stamp is
+/// the handle's. Any other kind is refused here: Windows would read it by path (`check` holds it).
+pub fn check_handle(path: &Path, file: &std::fs::File) -> (Verdict, Option<crate::hash::FileStamp>) {
+    if !is_pe(file) {
+        return (Verdict::Error("not a program file: its signature is read by path".into()), None);
+    }
+    let stamp = |f: &std::fs::File| f.metadata().map(|m| crate::hash::stamp(&m));
+    let before = match stamp(file) {
+        Ok(s) => s,
+        Err(e) => return (Verdict::Error(crate::host::io_words(&e)), None),
+    };
+    let Some(id) = crate::host::file_id(file) else { return (Verdict::Error("Windows could not say which file was read".into()), None) };
+    let verdict = check_open(path, file);
+    match stamp(file) {
+        Ok(after) if after == before => (verdict, Some(crate::hash::FileStamp { bytes: before.0, modified: before.1, id })),
+        _ => (Verdict::Error(CHANGED.into()), None),
     }
 }
 

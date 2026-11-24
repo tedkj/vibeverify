@@ -341,6 +341,14 @@ pub struct FileId {
     id: u128,
 }
 
+impl FileId {
+    /// The file's id on its volume as 16 bytes, the form the command line's guard reports a file's
+    /// identity in (FILE_ID_128; a 64-bit index fills the first eight), so the two can be compared.
+    pub fn id_bytes(&self) -> [u8; 16] {
+        self.id.to_le_bytes()
+    }
+}
+
 /// The id of the file `f` reads. None when Windows cannot say or says zero: unknown, never "the
 /// same file" (R2-VER-1).
 pub fn file_id(f: &std::fs::File) -> Option<FileId> {

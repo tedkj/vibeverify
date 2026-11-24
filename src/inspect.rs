@@ -112,11 +112,18 @@ pub fn pass(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Pass {
+    pass_with(&mut |tap| hash::hash_file(path, algos, tap, cancel, &mut *progress), exact_name, sig, keys)
+}
+
+/// `pass`, the bytes read by `hash` (one pass over the file, every block shown to the tap it is
+/// given): the window's `hash::hash_file`, by name; the command line companion's reads the file
+/// through the guard, in parts.
+pub fn pass_with(hash: &mut dyn FnMut(Option<hash::Tap<'_>>) -> Result<Hashed, HashError>, exact_name: Option<&str>, sig: Option<&str>, keys: &[Key]) -> Pass {
     let prepared = sig.map(|t| minisign::prepare(t, keys));
     match prepared {
-        None => Pass { hashed: hash::hash_file(path, algos, None, cancel, progress), signature: None },
+        None => Pass { hashed: hash(None), signature: None },
         Some(Err(outcome)) => {
-            let hashed = hash::hash_file(path, algos, None, cancel, progress);
+            let hashed = hash(None);
             let signature = hashed.is_ok().then_some(outcome);
             Pass { hashed, signature }
         }
@@ -124,7 +131,7 @@ pub fn pass(
             let (hashed, ok) = {
                 let mut v = p.verifier();
                 let mut feed = |b: &[u8]| v.update(b);
-                let hashed = hash::hash_file(path, algos, Some(&mut feed), cancel, progress);
+                let hashed = hash(Some(&mut feed));
                 let ok = hashed.is_ok() && v.finalize().is_ok();
                 (hashed, ok)
             };

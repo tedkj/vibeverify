@@ -126,7 +126,13 @@ pub fn key(rel: &Path) -> String {
 /// search then moved on to another checksum file without a word, VERIFY-R2-2): the first is the
 /// entry and the other is among `Found::others`, where it is a mismatch (`verdict::contradicting`).
 pub fn entry_for(file: &Path, sums_path: &Path, sums: &Sums) -> Option<Entry> {
-    let mut hits = lines_for(file, sums_path, sums);
+    entry_in(file, sums_path, sums, file.parent().is_some_and(crate::host::case_sensitive))
+}
+
+/// `entry_for` with the file's folder already known to be case-sensitive or not (`exact`): the
+/// command line companion tells that through the folder's own handle, never by its name.
+pub fn entry_in(file: &Path, sums_path: &Path, sums: &Sums, exact: bool) -> Option<Entry> {
+    let mut hits = lines_in(file, sums_path, sums, exact);
     hits.sort_by_key(|e| strength(e.algo));
     hits.first().map(|e| (*e).clone())
 }
@@ -134,12 +140,12 @@ pub fn entry_for(file: &Path, sums_path: &Path, sums: &Sums) -> Option<Entry> {
 /// Every line of a checksum file at `sums_path` that is for `file`: a bare hash in the file's own
 /// sidecar, or a line naming it (relative to the checksum file's folder, case-blind, as Windows
 /// names files; in a case-sensitive folder spelt exactly as the file is, since another file there
-/// may have the name in another case: VERIFY-R2-2).
-fn lines_for<'a>(file: &Path, sums_path: &Path, sums: &'a Sums) -> Vec<&'a Entry> {
+/// may have the name in another case: VERIFY-R2-2). `exact`: the file's folder is case-sensitive
+/// (`host::case_sensitive`, or told through the folder's handle).
+fn lines_in<'a>(file: &Path, sums_path: &Path, sums: &'a Sums, exact: bool) -> Vec<&'a Entry> {
     let Some(name) = file.file_name().map(|n| n.to_string_lossy().to_string()) else { return Vec::new() };
     let own_sidecar = sums_path.file_name().map(|n| n.to_string_lossy().to_lowercase()).is_some_and(|n| n.starts_with(&format!("{}.", name.to_lowercase())));
     let dir = sums_path.parent().unwrap_or(Path::new(""));
-    let exact = file.parent().is_some_and(crate::host::case_sensitive);
     let file_rel = file.parent().and_then(|p| p.strip_prefix(dir).ok()).map(|p| p.join(&name));
     let file_key = if exact { file_rel.map(|r| r.to_string_lossy().replace('\\', "/")) } else { file_rel.map(|r| key(&r)) };
     sums.entries
@@ -163,7 +169,12 @@ fn lines_for<'a>(file: &Path, sums_path: &Path, sums: &'a Sums) -> Vec<&'a Entry
 /// that algorithm and value, and none for it with that algorithm and another value. Bound to the
 /// name, never "the value is in it somewhere" (review RVD2: a list read again may have changed).
 pub fn gives(file: &Path, sums_path: &Path, sums: &Sums, e: &crate::expected::Expected) -> bool {
-    let lines: Vec<&Entry> = lines_for(file, sums_path, sums).into_iter().filter(|x| x.algo == e.algo).collect();
+    gives_in(file, sums_path, sums, e, file.parent().is_some_and(crate::host::case_sensitive))
+}
+
+/// `gives`, `exact` saying whether the file's folder is case-sensitive (`entry_in`).
+pub fn gives_in(file: &Path, sums_path: &Path, sums: &Sums, e: &crate::expected::Expected, exact: bool) -> bool {
+    let lines: Vec<&Entry> = lines_in(file, sums_path, sums, exact).into_iter().filter(|x| x.algo == e.algo).collect();
     !lines.is_empty() && lines.iter().all(|x| x.hex.eq_ignore_ascii_case(&e.hex))
 }
 
@@ -255,17 +266,24 @@ pub fn read_sums(path: &Path, hint: Option<Algo>) -> Result<Sums, String> {
 /// that is there but could not be read (name, why), so "none beside it" is never said of a
 /// file nobody could read. Blocking (a share may be slow): call it off the UI thread.
 pub fn find_expected(file: &Path) -> (Option<Found>, Option<(String, String)>) {
+    find_expected_with(file, &probe_sums, file.parent().is_some_and(crate::host::case_sensitive))
+}
+
+/// `find_expected`, each checksum file looked at by `probe` (the window's: `probe_sums`, by name;
+/// the command line companion's: through the guard, never by name) and `exact` saying whether the
+/// file's folder is case-sensitive (`entry_in`).
+pub fn find_expected_with(file: &Path, probe: &dyn Fn(&Path, Option<Algo>) -> Probe, exact: bool) -> (Option<Found>, Option<(String, String)>) {
     let mut unread = None;
     for (path, hint) in sidecars(file) {
-        match probe_sums(&path, hint) {
+        match probe(&path, hint) {
             Probe::Absent | Probe::Read(Err(_)) => {}
             Probe::Unreadable(why) => {
                 unread.get_or_insert_with(|| (path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), why));
             }
             Probe::Read(Ok(s)) => {
-                if let Some(entry) = entry_for(file, &path, &s) {
+                if let Some(entry) = entry_in(file, &path, &s, exact) {
                     // Every other value for it: another algorithm's, or another of the same one.
-                    let others = lines_for(file, &path, &s).into_iter().filter(|e| !(e.algo == entry.algo && e.hex.eq_ignore_ascii_case(&entry.hex))).cloned().collect();
+                    let others = lines_in(file, &path, &s, exact).into_iter().filter(|e| !(e.algo == entry.algo && e.hex.eq_ignore_ascii_case(&entry.hex))).cloned().collect();
                     return (Some(Found { path, entry, others }), None);
                 }
             }
@@ -282,20 +300,34 @@ pub fn find_expected(file: &Path) -> (Option<Found>, Option<(String, String)>) {
 /// spell, the list no longer giving the value) is `Unsupported` with why, and no key ID, so the
 /// window and `--check` can say why it did not count (review RVD3). Blocking.
 pub fn list_signature(list: &Path, keys: &[crate::minisign::Key], still_gives: &dyn Fn(&Sums) -> bool) -> Option<(crate::minisign::Outcome, Option<[u8; 8]>)> {
-    use crate::minisign::Outcome;
     use std::io::Read;
+    let look = |p: &Path| crate::host::look(p).map(|m| m.is_some());
     let read = |p: &Path, cap: usize| -> Option<Vec<u8>> {
         let mut b = Vec::new();
         std::fs::File::open(p).ok()?.take(cap as u64 + 1).read_to_end(&mut b).ok()?;
         (b.len() <= cap).then_some(b)
     };
+    list_signature_with(list, keys, still_gives, &look, &read)
+}
+
+/// `list_signature`, the files looked at by `look` (whether a file is there: `Err(why)` when it
+/// may be and cannot be told) and read by `read` (at most `cap` bytes; None when it could not be
+/// read or holds more): the window's by name, the command line companion's through the guard.
+pub fn list_signature_with(
+    list: &Path,
+    keys: &[crate::minisign::Key],
+    still_gives: &dyn Fn(&Sums) -> bool,
+    look: &dyn Fn(&Path) -> Result<bool, String>,
+    read: &dyn Fn(&Path, usize) -> Option<Vec<u8>>,
+) -> Option<(crate::minisign::Outcome, Option<[u8; 8]>)> {
+    use crate::minisign::Outcome;
     let not = |why: &str| Some((Outcome::Unsupported(why.into()), None));
     let mut sig = list.as_os_str().to_os_string();
     sig.push(".minisig");
     let sig = PathBuf::from(sig);
-    match crate::host::look(&sig) {
-        Ok(Some(_)) => {}
-        Ok(None) => return None,
+    match look(&sig) {
+        Ok(true) => {}
+        Ok(false) => return None,
         Err(why) => return not(&format!("The signature file could not be read: {why}")),
     }
     let Some(raw) = read(&sig, crate::minisign::MAX_SIG_BYTES) else { return not("The signature file could not be read") };
@@ -323,10 +355,16 @@ pub const FOLDER_SUMS: [&str; 6] = ["SHA256SUMS", "SHA256SUMS.txt", "SHA512SUMS"
 /// not a checksum file: garbled, too big; R2-VER-6), so the folder is never hashed without it
 /// unsaid.
 pub fn folder_sums(dir: &Path) -> Result<(Option<FolderList>, Option<String>), String> {
+    folder_sums_with(dir, &probe_sums)
+}
+
+/// `folder_sums`, each list looked at by `probe` (the window's `probe_sums`, by name; the command
+/// line companion's through the guard).
+pub fn folder_sums_with(dir: &Path, probe: &dyn Fn(&Path, Option<Algo>) -> Probe) -> Result<(Option<FolderList>, Option<String>), String> {
     let mut unused = None;
     for n in FOLDER_SUMS {
         let s = dir.join(n);
-        match probe_sums(&s, sums_kind(n).flatten()) {
+        match probe(&s, sums_kind(n).flatten()) {
             Probe::Read(Ok(sums)) if sums.entries.iter().any(|e| !e.name.is_empty()) => return Ok((Some((s, sums)), None)),
             Probe::Unreadable(why) => return Err(format!("{n} in it could not be read: {why}")),
             Probe::Read(Err(why)) if unused.is_none() => unused = Some(format!("{n} in it is not a checksum file: {why}")),
