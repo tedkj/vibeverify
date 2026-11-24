@@ -181,6 +181,21 @@ pub fn compare(f: &Facts) -> Compare {
     }
 }
 
+/// A checksum file's other lines for this file (of other algorithms, `sums::Found::others`)
+/// checked too: the first whose algorithm is computed and whose value does not match, when the
+/// value compared with is that checksum file's. The caller compares with it instead, so the
+/// answer is "does not match", as the same list checked as a list says (review VERIFY-N-9: a
+/// wrong SHA-256 line beside a right SHA-512 one was "intact", and signed it would have been
+/// verified). None while nothing contradicts.
+pub fn contradicting(f: &Facts, others: &[expected::Entry]) -> Option<Expected> {
+    let (_, Source::File(_)) = f.expected.as_ref()? else { return None };
+    others.iter().find_map(|o| {
+        let e = Expected { algo: o.algo, hex: o.hex.clone() };
+        let d = f.digest(o.algo)?;
+        (!expected::compare(&e, d).matches).then_some(e)
+    })
+}
+
 /// The verdict card: tone, headline, the sentence under it.
 pub fn headline(f: &Facts) -> (Tone, String, String) {
     if let Some(e) = &f.error {

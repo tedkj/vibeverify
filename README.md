@@ -19,6 +19,9 @@ its exit code (`--help` lists them).
 
 - Settings and the publisher keys you add, in `%APPDATA%\com.tedkj.vibeverify`.
 - A checksum file only where you save one.
+- Its command line's background runs (`VibeVerify-cli.exe start check|sums`) keep their run files,
+  locks and temporary files in `%LOCALAPPDATA%\com.tedkj.vibeverify\runs` (run files go after 30
+  days). A finished run's file holds the paths it checked.
 - The installer adds a Start menu shortcut, a "Send to" entry in Explorer and an entry in Installed
   apps. Uninstalling removes them and the app, and leaves your settings where they are.
 
@@ -29,6 +32,104 @@ Everything happens on this computer, with two exceptions, both only when you pre
 - **Look online** in the certificate view lets Windows fetch a certificate's missing issuers.
 - **Check this install** in About fetches VibeVerify's signed release list from getvibeware.com to
   compare your install with it.
+
+## From a script or an AI agent
+
+`VibeVerify-cli.exe`, installed beside `VibeVerify.exe` (by default in
+`%LOCALAPPDATA%\Programs\VibeVerify`), is VibeVerify for scripts and AI agents: a console program
+that answers with one JSON document on stdout (exit code 0 done, 1 not done, 2 wrong command
+line), so `$x = & VibeVerify-cli.exe check .\download.iso` in PowerShell waits for it and captures
+the answer. `VibeVerify-cli.exe help` describes every command, option, field and error code, so an
+agent that has never seen VibeVerify can use it from that alone. Every answer says whether the
+command line ran `elevated` (it never elevates itself). `--out <file.json>` also writes the
+document to a file, on every outcome but a wrong command line; it is refused before any work when
+its name does not end in `.json`, when its folder does not exist, when it would land in
+VibeVerify's own data folders (or, elevated, in Windows, Program Files or a Startup folder), or
+when a file is already there (unless `--overwrite`). A refusal carries a word in `error.state`,
+never advice.
+
+| Command | What it does |
+|---|---|
+| `help` | Every command, option, default, example and result field |
+| `version` | The app, its version, the contract version (2) and `elevated` |
+| `check <file\|folder\|list>... [--expect <hash>] [--algo sha512\|sha1\|md5]... [--private] [--limit 50]` | The window's checks: hashes against a value given or a checksum file beside it, a minisign signature, Windows' code signature, where the file came from; a folder or a checksum list checks every file the list names |
+| `cert <file> [--key <file>] [--limit 20]` | A certificate file in facts: names, validity, key, usages, fingerprints, each chain as Windows builds it offline, and whether a private key belongs to it |
+| `sums <folder>` | Writes a new `SHA256SUMS` for a folder, as the window's Create does; never replaces a file |
+| `keys` | The minisign keys VibeVerify trusts: its own and the ones you added in the window |
+| `start check\|sums ...`, `status <id>`, `stop <id>`, `runs` | The same in the background for big folders (at most 4 at once), its answer so far, ending it early, and the list |
+
+A verdict is an answer, not an error: `ok` is true and `verdict.code` keeps `VibeVerify.exe
+--check`'s numbers (0 verified, 1 failed, 2 nothing to check against, 3 intact but not verified),
+with a `reason` word. `proof` says what a match proves: `given` only that the file is the one the
+value you passed is for (not who made it: a hash from the same page as the download proves only
+that it arrived whole), `signed_list` a checksum list signed with a key you trust, `unsigned` a
+list without a signature that counts, `weak` MD5 or SHA-1.
+
+A real run, trimmed where it says `...`:
+
+```text
+> VibeVerify-cli.exe check ...\files\one.txt --expect ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+{
+  "app": "vibeverify",
+  "version": "0.1.0-preview",
+  "contract": 2,
+  "elevated": false,
+  "command": "check",
+  "ok": true,
+  "result": {
+    "summary": "one.txt: verified against the value given only (a match says nothing about who made it).",
+    "verdict": {
+      "code": 0,
+      "word": "verified",
+      "reason": "given_match"
+    },
+    "proof": "given",
+    "keys_unreadable": false,
+    "withheld": [
+      "host_url_path",
+      "referrer_url_path"
+    ],
+    "targets": [
+      {
+        "kind": "file",
+        "path": "C:\\...\\files\\one.txt",
+        "size": 3,
+        ...
+        "hashes": {
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        ...
+        "windows": {
+          "state": "not_signable",
+          ...
+          "revocation_checked": false
+        },
+        "from": null,
+        ...
+      }
+    ],
+    "items_total": 0,
+    "more": false
+  }
+}
+```
+
+It judges signatures only with VibeVerify's built-in key and the keys you added in the window: no
+option takes a key, a certificate or a password, and a key file beside a download is never used. A
+PFX is opened with an empty password only; one that needs a password is refused (`needs_window`).
+Where a file came from (its download mark) is given as scheme and host only, the rest of the
+address with `--private` (never the query, where a pre-signed link's token sits). It never takes a
+`\\server\share` path, not even on a server with a drive letter mapped to it (use the drive
+letter), never follows a path in a checksum list out of the list's folder, never reads a symbolic
+link or junction (a target, a listed file, a checksum or signature file beside a download, a
+certificate or key file: each is refused first) and never reads a cloud file that is not on this PC
+(that would download it), never opens a window or
+Explorer, never asks for administrator rights, never changes the window's settings or keys, and
+sends nothing over the network itself: Look online stays in the window, certificate chains are
+built fully offline, and Windows' code-signature check takes revocation lists and missing
+certificates from its cache only; Windows' own automatic root-certificate update is not switched off
+for that check and may contact Windows Update (help says so).
+`VibeVerify.exe` itself is unchanged, its `--check` included.
 
 ## Download
 
@@ -51,7 +152,8 @@ You need a current stable Rust toolchain on Windows (the MSVC target).
 cargo build --release --locked
 ```
 
-The app is then at `target\release\vibeverify.exe`. `vendor/` holds Slint's `i-slint-core` 1.18.1
+The app is then at `target\release\vibeverify.exe`, its command line at
+`target\release\vibeverify-cli.exe`. `vendor/` holds Slint's `i-slint-core` 1.18.1
 with one small repaint fix; `vendor/README.md` says what changed and why.
 
 ### Building the installer

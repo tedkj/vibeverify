@@ -17,6 +17,13 @@ doctest = false
 name = "vibeverify"
 path = "src/main.rs"
 
+# VibeVerify-cli.exe, the command line for scripts and AI agents: a console program beside the
+# window's exe, that checks files and reads certificate files and writes nothing but a new
+# SHA256SUMS when asked (src/companion.rs). tests/pe.rs checks it is the one other bin.
+[[bin]]
+name = "vibeverify-cli"
+path = "src/bin/vibeverify-cli.rs"
+
 [features]
 # Startup hooks for measurements and live checks (VIBEVERIFY_DEV_*). Never in a shipped build.
 dev-hooks = []
@@ -72,6 +79,17 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    # The command line's shared files (src/cli_core.rs, cli_guard.rs, cli_runs.rs): files made and
+    # renamed inside a folder held open (NtCreateFile, NtSetInformationFile), the token's
+    # elevation and the background run's process, and the run machinery's names. Windows' table
+    # of this logon session's connections is in cli_guard too; VibeVerify's command line never
+    # asks it (it takes no \\server\share path at all).
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_NetworkManagement_NetManagement",
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Globalization",
 ] }
 
 [build-dependencies]

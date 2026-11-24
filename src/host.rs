@@ -383,6 +383,22 @@ pub fn absent(e: &std::io::Error) -> bool {
     }
 }
 
+/// Whether a folder is case-sensitive (FileCaseSensitiveInfo: a folder WSL or `fsutil` made so),
+/// where two files may differ only in case. False when it is not, or cannot be told (no such
+/// folder, a file system without the flag): Windows' usual case-blind names.
+pub fn case_sensitive(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_CASE_SENSITIVE_INFO, FileCaseSensitiveInfo, GetFileInformationByHandleEx};
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    let Ok(f) = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir) else { return false };
+    let mut info = FILE_CASE_SENSITIVE_INFO::default();
+    // SAFETY: the folder's own open handle and a struct of the size given.
+    let ok = unsafe { GetFileInformationByHandleEx(f.as_raw_handle() as _, FileCaseSensitiveInfo, (&mut info as *mut FILE_CASE_SENSITIVE_INFO).cast(), std::mem::size_of::<FILE_CASE_SENSITIVE_INFO>() as u32) } != 0;
+    ok && info.Flags & 1 != 0
+}
+
 /// Whether the drive `path` is on keeps alternate data streams (FILE_NAMED_STREAMS), where a
 /// download mark lives: NTFS and ReFS do, FAT, exFAT and some shares do not (X15WFS-7). None
 /// when the file cannot be opened or the drive does not say.

@@ -94,31 +94,9 @@ enum Opened {
     Many(Vec<PathBuf>),
 }
 
-/// A checksum list found at a folder's top: its path and what it holds.
-pub type FolderList = (PathBuf, expected::Sums);
-
-/// The checksum lists a folder may hold at its top, in the order they are used.
-const FOLDER_SUMS: [&str; 6] = ["SHA256SUMS", "SHA256SUMS.txt", "SHA512SUMS", "SHA1SUMS", "MD5SUMS", "checksums.txt"];
-
-/// The checksum list at a folder's top that names files, if any (window and command line). One
-/// that is there but cannot be read now is an error, never "no list": the folder would be hashed
-/// as one without a list, and Create offered over a list nobody could read (sweep 2, C23). With
-/// no list, the second value says why one that is there was not used (it is not a checksum file:
-/// garbled, too big; R2-VER-6), so the folder is never hashed without it unsaid.
-pub fn folder_sums(dir: &Path) -> Result<(Option<FolderList>, Option<String>), String> {
-    let mut unused = None;
-    for n in FOLDER_SUMS {
-        let s = dir.join(n);
-        match sums::probe_sums(&s, sums::sums_kind(n).flatten()) {
-            sums::Probe::Read(Ok(sums)) if sums.entries.iter().any(|e| !e.name.is_empty()) => return Ok((Some((s, sums)), None)),
-            sums::Probe::Unreadable(why) => return Err(format!("{n} in it could not be read: {why}")),
-            sums::Probe::Read(Err(why)) if unused.is_none() => unused = Some(format!("{n} in it is not a checksum file: {why}")),
-            sums::Probe::Read(Ok(s)) if unused.is_none() && s.skipped_count > 0 => unused = Some(format!("{n} in it is not a checksum file: none of its lines name a file and its hash")),
-            _ => {}
-        }
-    }
-    Ok((None, unused))
-}
+// The checksum list at a folder's top (`folder_sums`) is sums.rs's, shared with both command
+// lines (`--check` and the companion, which links no window code).
+pub use crate::sums::{FolderList, folder_sums};
 
 fn classify(paths: Vec<PathBuf>) -> Result<Opened, String> {
     // Read by their exact names (`end.` is not `end`), shown without `\\?\`.
@@ -226,6 +204,18 @@ impl One {
                 _ => None,
             },
         };
+        self.settle_lines();
+    }
+
+    /// Compared with the checksum file beside it: its other lines for this file count too, and one
+    /// that does not match is what it is compared with (`verdict::contradicting`, VERIFY-N-9).
+    /// Once their algorithms are computed (the first pass hashes them).
+    fn settle_lines(&mut self) {
+        let Some(f) = self.gathered.as_ref().and_then(|g| g.sidecar.clone()) else { return };
+        let from_sidecar = matches!(self.typed_read, Pasted::Empty) && self.argument.is_none() && self.listed.is_none() && matches!(&self.facts.expected, Some((_, Source::File(p))) if *p == f.path);
+        if from_sidecar && let Some(x) = crate::verdict::contradicting(&self.facts, &f.others) {
+            self.facts.expected = Some((x, Source::File(f.path)));
+        }
     }
 
     fn computed(&self) -> Vec<Algo> {
@@ -1383,10 +1373,12 @@ impl App {
             let ok = g.clone().ok();
             send(Msg::Gathered { epoch, result: g, list_sig });
             let Some(g) = ok else { return };
-            // The checksum file's algorithm is computed in this same pass.
+            // The checksum file's algorithm is computed in this same pass, and its other lines'
+            // for this file (VERIFY-N-9).
             let mut algos = want;
             if let Some(f) = &g.sidecar {
                 algos.push(f.entry.algo);
+                algos.extend(f.others.iter().map(|o| o.algo));
             }
             let sig = match &g.signature {
                 SigFile::Read { text, .. } => Some(text.clone()),
@@ -1512,6 +1504,7 @@ impl App {
                     o.facts.hashed = Some(Err(e));
                 }
             }
+            o.settle_lines();
             // Windows' answer is for one file too: both stand only when it is this one.
             o.facts.tie();
             true

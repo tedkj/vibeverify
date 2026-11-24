@@ -122,24 +122,26 @@ pub fn key(rel: &Path) -> String {
 
 /// The entry for `file` in a checksum file at `sums_path`. A file's own sidecar may hold a bare
 /// hash; a list's names are resolved against its folder. Several entries: the strongest
-/// algorithm; two different values for the same algorithm are ambiguous (None).
+/// algorithm. Two different values for one algorithm are no longer skipped as "no answer" (the
+/// search then moved on to another checksum file without a word, VERIFY-R2-2): the first is the
+/// entry and the other is among `Found::others`, where it is a mismatch (`verdict::contradicting`).
 pub fn entry_for(file: &Path, sums_path: &Path, sums: &Sums) -> Option<Entry> {
     let mut hits = lines_for(file, sums_path, sums);
     hits.sort_by_key(|e| strength(e.algo));
-    let best = *hits.first()?;
-    if hits.iter().any(|e| e.algo == best.algo && e.hex != best.hex) {
-        return None;
-    }
-    Some(best.clone())
+    hits.first().map(|e| (*e).clone())
 }
 
 /// Every line of a checksum file at `sums_path` that is for `file`: a bare hash in the file's own
-/// sidecar, or a line naming it (relative to the checksum file's folder, case-blind).
+/// sidecar, or a line naming it (relative to the checksum file's folder, case-blind, as Windows
+/// names files; in a case-sensitive folder spelt exactly as the file is, since another file there
+/// may have the name in another case: VERIFY-R2-2).
 fn lines_for<'a>(file: &Path, sums_path: &Path, sums: &'a Sums) -> Vec<&'a Entry> {
     let Some(name) = file.file_name().map(|n| n.to_string_lossy().to_string()) else { return Vec::new() };
     let own_sidecar = sums_path.file_name().map(|n| n.to_string_lossy().to_lowercase()).is_some_and(|n| n.starts_with(&format!("{}.", name.to_lowercase())));
     let dir = sums_path.parent().unwrap_or(Path::new(""));
-    let file_key = file.parent().and_then(|p| p.strip_prefix(dir).ok()).map(|p| key(&p.join(&name)));
+    let exact = file.parent().is_some_and(crate::host::case_sensitive);
+    let file_rel = file.parent().and_then(|p| p.strip_prefix(dir).ok()).map(|p| p.join(&name));
+    let file_key = if exact { file_rel.map(|r| r.to_string_lossy().replace('\\', "/")) } else { file_rel.map(|r| key(&r)) };
     sums.entries
         .iter()
         .filter(|e| {
@@ -149,6 +151,7 @@ fn lines_for<'a>(file: &Path, sums_path: &Path, sums: &'a Sums) -> Vec<&'a Entry
             // The file is there and named so (aux.c on Windows 11): no path is built from the
             // line, so only the rules that keep it inside the folder apply.
             match (rel_of(&e.name, false), &file_key) {
+                (Ok(rel), Some(k)) if exact => rel.to_string_lossy().replace('\\', "/") == *k,
                 (Ok(rel), Some(k)) => key(&rel) == *k,
                 _ => false,
             }
@@ -193,11 +196,14 @@ pub fn companion(sums_path: &Path, sums: &Sums) -> Option<(PathBuf, Entry)> {
     c.is_file().then(|| (c, e.clone()))
 }
 
-/// A checksum file found for a file: where, and its line.
+/// A checksum file found for a file: where, and its line; and its other lines for that file (of
+/// other algorithms): each is checked too, and one that does not match is a mismatch, as the same
+/// list checked as a list says (`verdict::contradicting`; review VERIFY-N-9).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub path: PathBuf,
     pub entry: Entry,
+    pub others: Vec<Entry>,
 }
 
 /// What is at a name a checksum file may have.
@@ -258,7 +264,9 @@ pub fn find_expected(file: &Path) -> (Option<Found>, Option<(String, String)>) {
             }
             Probe::Read(Ok(s)) => {
                 if let Some(entry) = entry_for(file, &path, &s) {
-                    return (Some(Found { path, entry }), None);
+                    // Every other value for it: another algorithm's, or another of the same one.
+                    let others = lines_for(file, &path, &s).into_iter().filter(|e| !(e.algo == entry.algo && e.hex.eq_ignore_ascii_case(&entry.hex))).cloned().collect();
+                    return (Some(Found { path, entry, others }), None);
                 }
             }
         }
@@ -299,6 +307,34 @@ pub fn list_signature(list: &Path, keys: &[crate::minisign::Key], still_gives: &
         return not("The checksum file changed since it was read; check it again");
     }
     Some((crate::minisign::verify_list(&text, keys, &bytes, name), Some(id)))
+}
+
+/// A checksum list found at a folder's top: its path and what it holds.
+pub type FolderList = (PathBuf, Sums);
+
+/// The checksum lists a folder may hold at its top, in the order they are used.
+pub const FOLDER_SUMS: [&str; 6] = ["SHA256SUMS", "SHA256SUMS.txt", "SHA512SUMS", "SHA1SUMS", "MD5SUMS", "checksums.txt"];
+
+/// The checksum list at a folder's top that names files, if any (window and command lines: moved
+/// here from controller.rs, unchanged, so the command line companion reaches it without the
+/// window's code). One that is there but cannot be read now is an error, never "no list": the
+/// folder would be hashed as one without a list, and Create offered over a list nobody could read
+/// (sweep 2, C23). With no list, the second value says why one that is there was not used (it is
+/// not a checksum file: garbled, too big; R2-VER-6), so the folder is never hashed without it
+/// unsaid.
+pub fn folder_sums(dir: &Path) -> Result<(Option<FolderList>, Option<String>), String> {
+    let mut unused = None;
+    for n in FOLDER_SUMS {
+        let s = dir.join(n);
+        match probe_sums(&s, sums_kind(n).flatten()) {
+            Probe::Read(Ok(sums)) if sums.entries.iter().any(|e| !e.name.is_empty()) => return Ok((Some((s, sums)), None)),
+            Probe::Unreadable(why) => return Err(format!("{n} in it could not be read: {why}")),
+            Probe::Read(Err(why)) if unused.is_none() => unused = Some(format!("{n} in it is not a checksum file: {why}")),
+            Probe::Read(Ok(s)) if unused.is_none() && s.skipped_count > 0 => unused = Some(format!("{n} in it is not a checksum file: none of its lines name a file and its hash")),
+            _ => {}
+        }
+    }
+    Ok((None, unused))
 }
 
 // ---------- folders ----------
@@ -481,8 +517,14 @@ impl Planned {
 /// in its order, then the extra files in the listing's order. A file listed twice is checked
 /// once per line (both must match).
 pub fn plan(sums: &Sums, listing: &Listing) -> Vec<Planned> {
-    let by_key: std::collections::HashMap<String, &Listed> = listing.files.iter().map(|f| (key(Path::new(&f.rel)), f)).collect();
-    let mut listed = std::collections::HashSet::new();
+    // Case-blind, as Windows names files; but a case-sensitive folder can hold two names that
+    // differ only in case (review VERIFY-N-9): every one is kept, a line takes the one spelt
+    // exactly as it is, and a line that fits several and none exactly is refused as ambiguous.
+    let mut by_key: std::collections::HashMap<String, Vec<&Listed>> = std::collections::HashMap::new();
+    for f in &listing.files {
+        by_key.entry(key(Path::new(&f.rel))).or_default().push(f);
+    }
+    let mut chosen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
     for e in &sums.entries {
         let expected = expected::Expected { algo: e.algo, hex: e.hex.clone() };
@@ -490,19 +532,34 @@ pub fn plan(sums: &Sums, listing: &Listing) -> Vec<Planned> {
         match rel_of(&e.name, false) {
             Err(why) => out.push(Planned::Refused { rel: shown, why: why.into() }),
             Ok(rel) => {
-                let k = key(&rel);
-                listed.insert(k.clone());
-                match (by_key.get(&k), safe_rel(&e.name)) {
+                let exact = rel.to_string_lossy().replace('\\', "/");
+                let found: Option<&Listed> = match by_key.get(&key(&rel)).map(Vec::as_slice) {
+                    None | Some([]) => None,
+                    Some([one]) => Some(*one),
+                    Some(many) => match many.iter().find(|f| f.rel == exact) {
+                        Some(f) => Some(*f),
+                        None => {
+                            out.push(Planned::Refused { rel: shown, why: "names several files that differ only in case".into() });
+                            continue;
+                        }
+                    },
+                };
+                match (found, safe_rel(&e.name)) {
                     // In the folder's own listing: a file, whatever it is called (aux.c on Windows 11).
-                    (Some(f), _) => out.push(Planned::Check { rel: f.rel.clone(), path: f.path.clone(), size: f.size, expected }),
+                    (Some(f), _) => {
+                        chosen.insert(f.rel.as_str());
+                        out.push(Planned::Check { rel: f.rel.clone(), path: f.path.clone(), size: f.size, expected })
+                    }
                     (None, Err(why)) => out.push(Planned::Refused { rel: shown, why: why.into() }),
-                    (None, Ok(_)) => out.push(Planned::Missing { rel: rel.to_string_lossy().replace('\\', "/"), expected }),
+                    (None, Ok(_)) => out.push(Planned::Missing { rel: exact, expected }),
                 }
             }
         }
     }
+    // Not listed: every file no line took (in a case-sensitive folder, the one of two names a line
+    // did not spell, or both when the line was ambiguous).
     for f in &listing.files {
-        if !listed.contains(&key(Path::new(&f.rel))) {
+        if !chosen.contains(f.rel.as_str()) {
             out.push(Planned::Extra { rel: f.rel.clone(), path: f.path.clone(), size: f.size });
         }
     }
