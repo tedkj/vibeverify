@@ -3,31 +3,36 @@
 //! window's exe (src/bin/vibeverify-cli.rs hands over here). This file is `companion.rs`, not
 //! `cli.rs`: the window's exe already has its own `cli.rs` (`VibeVerify.exe <file> [hash]` and the
 //! old text `--check`), family rule F5. Exactly one JSON document on stdout and an exit code; no
-//! window, dialog, elevation, release-list check or prefs write, and no network traffic of its
-//! own.
+//! window, dialog, elevation or release-list check, no prefs write but the trusted keys (`keys add`
+//! / `remove`), and no network traffic of its own (`cert --online` lets Windows fetch issuers, as
+//! the window's Look online does).
 //!
 //! It judges as the window does, with the window's engine: `check` is the window's one-file
 //! checks and its checksum-list run (`cli::file_facts_by`, `cli::list_facts`: the facts `--check`
 //! prints from, so the two never judge one file differently; the companion reaches every file
 //! through the guard, `Guarded`), `cert` its certificate view
-//! (`cert::inspect` with no password, chains built offline), `sums` its "Create SHA256SUMS"
+//! (`cert::inspect` with the password from standard input or none, chains built offline unless
+//! `--online`), `sums` its "Create SHA256SUMS"
 //! (the folder listed and each file hashed as `sums::list` and `hash::hash_file` do, through the
 //! guard; `sums::render`), `keys` the keys it trusts. A verdict is a
 //! result, not an error: `ok` true, exit 0, `verdict.code` keeping `--check`'s numbers.
 //!
-//! Trust comes only from the window (F18): VibeWare's built-in key and the keys the person added
-//! under Keys…, read read-only from prefs.json with a cap (never the window's loader, which can
-//! keep a garbled file aside). No option takes a key, a certificate, a signature or a password; a
-//! key file beside a download is never used; a PFX is opened with the empty password only, and
-//! one that needs another is `needs_window`. Look online (an AIA fetch) stays in the window.
+//! Trust: VibeWare's built-in key and the keys the person trusts, read from prefs.json through the
+//! guard with a cap (never the window's loader, which can keep a garbled file aside); `keys add` /
+//! `keys remove` change that list as the window's Keys… does (the parity round, LOOSEN row 5: the
+//! key only from `--key` or standard input, its id said), written the window's way through the
+//! guard's own-folder writer. A key file beside a download is never used. A PFX password comes
+//! from standard input only (`--password-stdin`); Look online is `cert --online`.
 //!
 //! Paths (F13, strict for this app): every path argument, and every path a checksum list names,
 //! becomes a `cli_guard::Checked` before anything opens it, and no `\\server\share` path is taken
 //! at all (VibeVerify remembers no places and a planted share gains its user nothing): network
 //! files are read through a mapped drive letter only (`mapped`). Every file the engine reads is then judged
 //! and read through the guard's walk, never by its name ("the engine's reads, through the guard"
-//! below: a link, a placeholder, an odd name or an error is never taken as fine). The one file it writes is a new SHA256SUMS
-//! (`sums`), put in place by the guard's writer, which never replaces anything (F23).
+//! below: a link, a placeholder, an odd name or an error is never taken as fine; an online-only
+//! file only with `--download-online`). The files it writes: SHA256SUMS (`sums`), put in place by
+//! the guard's writer (replacing only with `--replace`, only the very file seen), and prefs.json
+//! (`keys add` / `remove`).
 //!
 //! The family's shared plumbing does the rest (`cli_core`: the command table below is what the
 //! parser takes and what `help` says, the envelope, `--out` checked before any work, the panic
@@ -174,6 +179,9 @@ const KEY_SOURCES: &[&str] = &["in_file", "key_file"];
 
 // ---------- the command table (what the parser takes and help says) ----------
 
+/// `--download-online` (check, sums): the window reads such files, and so Windows downloads them.
+const DOWNLOAD_ONLINE: &str = "Also read files that are online only (a OneDrive or other cloud file not on this PC yet), as the window reads them: reading one makes Windows' sync client download it, which is network traffic of the sync client's, and the file then stays on this PC. Without it such a file is never opened (online_only). Online-only FOLDERS are still not gone into.";
+
 const CHECK_RESULT: &str = "summary (the worst verdict and, for one path, its file or folder name as given, cut to 40 characters), verdict { code, word, reason } (the worst of the targets': 1 failed, then 2 nothing, then 3 intact, then 0 verified), proof (one target: its proof; several: null), keys_unreadable (true: prefs.json could not be read, so keys the person added are not known and a signature may read unknown_key wrongly), withheld, targets [ one per path, in order, each with kind: file { path, size, modified, hashes { sha256, sha512, sha1, md5 } (the ones computed; null when the file could not be read), hash_problem { state, detail } (null when it was read), expected { algo, value, from (argument: --expect; file: the checksum file beside it), file (that checksum file's path), matches, weak } (null: nothing to compare with), expected_unread { file, detail } (a checksum file beside it that could not be read), list_signature { state, signer, vibeware, key_id, detail } (the minisign signature of that checksum file; null: none beside it, or no checksum file), minisign { state, signer, vibeware, key_id, product, version, signed_for, names_file, detail } (the file's own <file>.minisig or <file>.sig), windows { state, signer, catalog, note, detail, revocation_checked (always false) }, from { zone, zone_name, host_url, referrer_url } (the download mark; null: none), from_unreadable (Windows' words when a mark may be there and could not be read), marks_kept (false: its drive keeps no download marks, so none says nothing), verdict { code, word, reason }, proof } | list { list, folder, counts { matched, mismatch, missing, not_listed, unreadable, refused, bad_lines, not_checked }, bad_lines [ { line, detail } ] (the first 50 lines of the list that could not be read), bad_lines_total, items [ { path, state, detail } ] (every listed or unlisted file that is not a match, relative to the folder, within --limit), items_total, signature { state, signer, vibeware, key_id, detail } (the list's own <list>.minisig; null: none), stopped, verdict { code, word, reason }, proof } | folder { folder, verdict { code, word, reason }, detail } (a folder with no checksum list at its top: nothing to check against) ], items_total, more, cancelled (true: the check stopped at its time limit, --max: ok false, error partial, what was not looked at by then is stopped or not_checked), rows_capped (true: more than 200 000 list rows were asked for in one check; the rest are not_checked, ok false, error partial). A file named on several lines of a list is read once per algorithm.";
 
 const CHECK: Cmd = Cmd {
@@ -192,6 +200,7 @@ const CHECK: Cmd = Cmd {
         core::private("Show the download mark's full address (scheme, host and path; the query is never shown, a pre-signed link's token sits there). Without it host_url and referrer_url are scheme and host only."),
         core::limit(1, ITEMS_MAX, ITEMS_DEFAULT, "How many rows of checksum lists are listed in all (the files that did not match); a background check lists at most 200."),
         Opt::value("--max", Type::Duration { min_ms: 1000, max_ms: 24 * 3_600_000 }, Def::Text("110s"), "The check's time limit, a background check's too. A check still going then stops and answers with what it found: ok false, error.code partial, the result kept with cancelled true (exit 1); files and list rows not looked at by then are said (verdict stopped, rows not_checked), never verified. The default stays under the two minutes a caller's command often gets."),
+        Opt::flag("--download-online", DOWNLOAD_ONLINE),
     ],
     examples: &["check D:\\Downloads\\ubuntu-26.04-desktop-amd64.iso --expect 8f2a0c1d9e7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a19", "check D:\\Downloads\\VibeFTP_0.2.2_x64-setup.exe", "check D:\\Archive\\2025 --limit 200", "check D:\\Downloads\\SHA256SUMS --out D:\\Temp\\check.json"],
     result: CHECK_RESULT,
@@ -215,7 +224,7 @@ const CHECK: Cmd = Cmd {
         "proof says what a match proves: given, the file matches the value the caller passed (nothing about who made it: a value taken from the same page as the download proves only that it arrived whole); signed_list, a checksum list whose minisign signature checks out with a trusted key vouches for the value; unsigned, a checksum list with no signature that counts (it came from the same place as the download); weak, matched by MD5 or SHA-1, which can be forged. null: no match.",
         "Signatures are judged only with the keys VibeVerify trusts: its built-in key and the ones the person added in the window (keys lists them). A minisign.pub beside a download or inside a list is never used, and no option takes a key.",
         "Paths inside a checksum list are never followed outside its folder: an absolute path, a drive, a .. that leaves it, a stream, a device name or a server is refused (items state refused, detail a word), and every listed file is opened only once the path rule has taken it.",
-        "Every file is read through VibeVerify's path guard, never by its name: its folder is walked from the drive down with each step opened as itself (a junction onto a folder of this PC's own disks, such as a Downloads folder moved to another drive, is judged by where it leads and passed), the file is looked at as itself there, and read through the folder in parts, closed between them. A target, a listed file, a checksum or signature file beside a target, a certificate or --key file that is a symbolic link, a junction at a file's place or one that leads elsewhere, a device, a name that is not one plain name, an online-only cloud placeholder (reading it would download it: online_only, never hashed), a folder, or anything Windows cannot answer for (any error but not found) is never opened: a target or a file beside one stops the check (state link, link_elsewhere, device, network, odd_name, too_deep, online_only, is_folder, unknown_folder; or error io, busy or changed), a listed file is a refused row with that word as detail (a list with such a row fails, verdict 1). Online-only folders a list names are not gone into; the files it names there are refused rows (online_only). The download mark is read through the file's own handle and a program file's code signature through the handle opened through its folder. What remains: Windows reads the code signature of any other kind by name, on the path the walk found, so a folder on the way swapped for a link between the walk and that check would be followed; the file's identity is compared after, a change voids the answer, and the name is held for the check. A file on a mapped network drive is read from that drive (see the notes).",
+        "Every file is read through VibeVerify's path guard, never by its name: its folder is walked from the drive down with each step opened as itself (a junction onto a folder of this PC's own disks, such as a Downloads folder moved to another drive, is judged by where it leads and passed), the file is looked at as itself there, and read through the folder in parts, closed between them. A target, a listed file, a checksum or signature file beside a target, a certificate or --key file that is a symbolic link, a junction at a file's place or one that leads elsewhere, a device, a name that is not one plain name, an online-only cloud placeholder (reading it would download it: online_only, never hashed, unless --download-online asks for it: then it is opened by its walked path through the path guard's checked open, never through a link, and read as the window reads it), a folder, or anything Windows cannot answer for (any error but not found) is never opened: a target or a file beside one stops the check (state link, link_elsewhere, device, network, odd_name, too_deep, online_only, is_folder, unknown_folder; or error io, busy or changed), a listed file is a refused row with that word as detail (a list with such a row fails, verdict 1). Online-only folders a list names are not gone into; the files it names there are refused rows (online_only). The download mark is read through the file's own handle and a program file's code signature through the handle opened through its folder. What remains: Windows reads the code signature of any other kind by name, on the path the walk found, so a folder on the way swapped for a link between the walk and that check would be followed; the file's identity is compared after, a change voids the answer, and the name is held for the check. A file on a mapped network drive is read from that drive (see the notes).",
         "Windows' code signature is checked with its cache only for revocation lists and missing certificates (WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT); when revocation could not be checked from the cache, windows.note says revocation_not_checked, and revocation_checked is always false. Which file Windows reads depends on its kind: a program file (exe, dll and other portable executables) is read through the handle VibeVerify holds, so it stays free to delete, rename or move while Windows checks it (one deleted, renamed, replaced or written to meanwhile gets no answer: windows.note changed); every other kind (an MSI or MSIX installer, a script, a catalog) is held by its name for the check, since Windows reads some of them by name: it cannot be renamed, moved or deleted until the check ends, and one another program holds with delete access is in use (windows.note in_use). A background check's stop waits for that check of the file under way to end.",
     ],
     startable: true,
@@ -230,9 +239,11 @@ const CERT: Cmd = Cmd {
     options: &[
         Opt::value("--key", Type::Path, Def::None, "A private key file to compare with the certificates (PEM or DER, unencrypted; what Match a key… does in the window)."),
         core::limit(1, ENTRIES_MAX, ENTRIES_DEFAULT, "How many certificates and requests are listed (in the file's order); a chain is built for each one listed."),
+        Opt::flag("--password-stdin", "Open a PFX protected by a password: the password is read from standard input (one line, at most 1024 characters), as the window's password field takes it. It is never an argument, never shown, never kept, and wiped from memory once used."),
+        Opt::flag("--online", "Build each listed certificate's chain as the window's Look online does: Windows may fetch missing issuer certificates from the addresses the certificate itself names (its Authority Information Access), and may update its root list (ctldl.windowsupdate.com), with 15 seconds per address. Those hosts are chosen by whoever made the certificate file. Revocation is still not asked. Without it, chains are built offline."),
     ],
-    examples: &["cert C:\\certs\\fullchain.pem --key C:\\certs\\privkey.pem", "cert D:\\Downloads\\server.crt", "cert C:\\certs\\bundle.p7b --limit 100"],
-    result: "summary (the file name as given, cut to 40 characters, what is in it and the first certificate's validity and chain in words), format (PEM, DER certificate, PKCS #7 bundle, PFX, PKCS #10 request, DER private key; null: nothing VibeVerify reads), pfx, tone (the window's headline colour for the entry it shows first), first (that entry's index), entries [ { index, kind (certificate or request), subject, subject_name, issuer, sans [ { type, value } ], sans_total, sans_more, not_before, not_after, validity { state, days }, key, signature_alg, weak_signature, key_usage [], ext_key_usage [], ca, path_len, serial, sha256, sha1, chain { state, links [ { name, in_file, problems [] } ], revocation_checked (always false) } (certificates; null for a request), request_signature (requests: ok, bad or unknown), key_match, key_index, fields_error } ], entries_total, more, keys [ { kind, source, matches (the entry index it belongs to, or null) } ], keys_not_read [ the window's notes on keys that are there but were not read ], notes [ the window's notes on what else was not read ]. A PFX that needs a password is refused (needs_window); one that is not a certificate file at all is a result with format null.",
+    examples: &["cert C:\\certs\\fullchain.pem --key C:\\certs\\privkey.pem", "cert D:\\Downloads\\server.crt", "cert C:\\certs\\bundle.p7b --limit 100", "cert C:\\certs\\site.pfx --password-stdin", "cert D:\\Downloads\\server.crt --online"],
+    result: "summary (the file name as given, cut to 40 characters, what is in it and the first certificate's validity and chain in words), format (PEM, DER certificate, PKCS #7 bundle, PFX, PKCS #10 request, DER private key; null: nothing VibeVerify reads), pfx, tone (the window's headline colour for the entry it shows first), first (that entry's index), entries [ { index, kind (certificate or request), subject, subject_name, issuer, sans [ { type, value } ], sans_total, sans_more, not_before, not_after, validity { state, days }, key, signature_alg, weak_signature, key_usage [], ext_key_usage [], ca, path_len, serial, sha256, sha1, chain { state, links [ { name, in_file, problems [] } ], online (built with --online), revocation_checked (always false) } (certificates; null for a request), request_signature (requests: ok, bad or unknown), key_match, key_index, fields_error } ], entries_total, more, keys [ { kind, source, matches (the entry index it belongs to, or null) } ], keys_not_read [ the window's notes on keys that are there but were not read ], notes [ the window's notes on what else was not read ]. A PFX that needs a password and got none is refused (needs_password), one whose password did not open it too (wrong_password; a PFX without an integrity check cannot tell a wrong password from damage); one that is not a certificate file at all is a result with format null.",
     values: &[
         ("pfx", PFX),
         ("tone", TONES),
@@ -244,8 +255,8 @@ const CERT: Cmd = Cmd {
         ("keys.source", KEY_SOURCES),
     ],
     notes: &[
-        "A PFX is opened with the empty password only (as the window tries first). One that needs a password is refused with state needs_window: the command line never takes a password.",
-        "Chains are built offline: no address in a certificate is fetched, Windows' root list is not updated and revocation is not asked (Look online stays in the window).",
+        "A PFX is opened with the empty password first (as the window tries first); with --password-stdin, with the password read from standard input instead. A private key's secret is never read out, whatever the password opens.",
+        "Chains are built offline unless --online: no address in a certificate is fetched, Windows' root list is not updated and revocation is not asked.",
         "Names, addresses and other text in a certificate are the file's own content, given as it holds them (control and direction-changing characters dropped, at most 512 characters each).",
     ],
     ..Cmd::EMPTY
@@ -253,11 +264,15 @@ const CERT: Cmd = Cmd {
 
 const SUMS: Cmd = Cmd {
     name: "sums",
-    purpose: "Create SHA256SUMS for a folder, as the window's Create SHA256SUMS: one line per file (GNU sha256sum format, / between folders, sorted). It adds one new file and never replaces one: a folder that already has a checksum list at its top is refused (check it instead).",
+    purpose: "Create SHA256SUMS for a folder, as the window's Create SHA256SUMS: one line per file (GNU sha256sum format, / between folders, sorted). Without --replace it adds one new file and replaces none: a folder that already has a checksum list at its top is refused (check it instead); with --replace an existing SHA256SUMS is replaced, as the window replaces it once the person agrees.",
     args: &[Arg { name: "folder", ty: Type::Path, required: true, many: false, meaning: "The folder (every file under it, every level)." }],
-    examples: &["sums D:\\Archive\\2025", "sums D:\\Photos\\Trip --out D:\\Temp\\sums.json"],
-    result: "summary, file (the SHA256SUMS written), folder, files, bytes, temp_skipped (files left out because they are named like a temporary file a killed sums can leave: ~ and 12 hex digits .tmp). Nothing is written when any file could not be listed or read (state skipped or unreadable, the paths in error.items; a file link or an online-only file is skipped), a file changed while it was hashed (changed, state changed_while_reading) or after it was hashed (changed, state changed_since), the folder holds a checksum list (has_list, list_unreadable) or more than 200 000 files (too_many), or something took the name meanwhile (appeared).",
-    notes: &["SHA256SUMS goes in place only at the end, under a temporary name first (~ and 12 hex digits .tmp in that folder) and then moved without replacing anything; a run killed in that moment can leave that temporary file behind (a later sums leaves such files out of its list, temp_skipped). Links and junctions are not gone into or read, and a folder with one is refused (skipped), as are online-only cloud folders and files. A background sums is judged as a foreground one before it starts (a list already there: has_list; SHA256SUMS there: exists)."],
+    options: &[
+        Opt::flag("--replace", "Replace the SHA256SUMS already at the folder's top with the hashes of the files there now (the window's Replace). It is replaced only while it is still the very file seen when sums began (the same file by identity); one changed or swapped meanwhile is left alone (changed, state changed_since). Its .minisig, if any, is left as it is (it no longer matches). Another kind of checksum list at the top (SHA512SUMS, checksums.txt, ...) is still refused (has_list)."),
+        Opt::flag("--download-online", DOWNLOAD_ONLINE),
+    ],
+    examples: &["sums D:\\Archive\\2025", "sums D:\\Photos\\Trip --out D:\\Temp\\sums.json", "sums D:\\Archive\\2025 --replace"],
+    result: "summary, file (the SHA256SUMS written), folder, files, bytes, temp_skipped (files left out because they are named like a temporary file a killed sums can leave: ~ and 12 hex digits .tmp), replaced (true: an existing SHA256SUMS was replaced, --replace). Nothing is written when any file could not be listed or read (state skipped or unreadable, the paths in error.items; a file link, or an online-only file without --download-online, is skipped), a file changed while it was hashed (changed, state changed_while_reading) or after it was hashed (changed, state changed_since), the folder holds a checksum list (has_list, list_unreadable; SHA256SUMS itself only without --replace) or more than 200 000 files (too_many), or something took the name meanwhile (appeared).",
+    notes: &["SHA256SUMS goes in place only at the end, under a temporary name first (~ and 12 hex digits .tmp in that folder) and then moved without replacing anything (with --replace: replacing only the SHA256SUMS seen at the start); a run killed in that moment can leave that temporary file behind (a later sums leaves such files out of its list, temp_skipped). Links and junctions are not gone into or read, and a folder with one is refused (skipped), as are online-only cloud folders (and online-only files, unless --download-online). A background sums is judged as a foreground one before it starts (a list already there: has_list; SHA256SUMS there without --replace: exists)."],
     startable: true,
     ends: true,
     ..Cmd::EMPTY
@@ -265,10 +280,22 @@ const SUMS: Cmd = Cmd {
 
 const KEYS: Cmd = Cmd {
     name: "keys",
-    purpose: "The minisign keys VibeVerify trusts: its built-in VibeWare key and the publishers' keys the person added in the window (read only; adding or removing one stays in the window).",
-    options: &[core::limit(1, KEYS_MAX, KEYS_DEFAULT, "How many keys are listed.")],
-    examples: &["keys"],
-    result: "summary, keys [ { name, key_id, builtin, usable (false: a saved key that does not read as one; it is not used) } ], keys_total, more, keys_unreadable (true: prefs.json is there but could not be read or is garbled, so the person's keys are not known: only the built-in key is listed).",
+    purpose: "The minisign keys VibeVerify trusts: its built-in VibeWare key and the publishers' keys the person added; keys add and keys remove change that list as the window's Keys… does.",
+    args: &[
+        Arg { name: "what", ty: Type::Words(&["add", "remove"]), required: false, many: false, meaning: "Left out: list the keys. add: trust a publisher's key (its name, and the key from --key or --stdin). remove: stop trusting one (its key id, as keys lists it)." },
+        Arg { name: "name or key id", ty: Type::Text("name or key id"), required: false, many: false, meaning: "add: the publisher's name for the key (at most 60 characters; not VibeWare, which is the built-in key's). remove: the key id (16 hex digits)." },
+    ],
+    options: &[
+        core::limit(1, KEYS_MAX, KEYS_DEFAULT, "How many keys are listed."),
+        Opt::value("--key", Type::Text("minisign public key"), Def::None, "add: the publisher's minisign public key, the line that starts with RW (a public key: nothing secret)."),
+        Opt::flag("--stdin", "add: read the key from standard input instead: the RW line, or a whole minisign.pub (its untrusted comment line and the key line), at most 4 KB."),
+    ],
+    examples: &["keys", "keys add \"Example Publisher\" --key RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3", "keys remove E7620F1842B4E81F"],
+    result: "keys: summary, keys [ { name, key_id, builtin, usable (false: a saved key that does not read as one; it is not used) } ], keys_total, more, keys_unreadable (true: prefs.json is there but could not be read or is garbled, or VibeVerify's own folders are not on this PC, so the person's keys are not known: only the built-in key is listed). keys add and keys remove: summary (naming the key and its id), key { name, key_id } (the key now trusted, or no longer trusted), keys_total (the keys trusted now, the built-in one included). Refused: the built-in key (builtin), a key already trusted (already_trusted, the key id in detail), text that is not a minisign public key (bad_key, the window's words in detail), no key given (usage), a key id not in the list (not_found), prefs.json there but unreadable or garbled (prefs_unreadable: it is never written over), or VibeVerify's own folders not on this PC (profile_off_pc).",
+    notes: &[
+        "keys add changes the trust every later verified rests on, as the window's Keys… does: the key comes only from --key or standard input, never from a file beside a download or inside a list, and the answer names its id so the caller can see exactly what became trusted. A key taken from the same page as a download proves only that the page's publisher signed it.",
+        "The list is saved in the window's prefs.json the window's way: read afresh, the one change made, written whole or not at all. A window that is open shows the change when it is opened again.",
+    ],
     ..Cmd::EMPTY
 };
 
@@ -317,7 +344,7 @@ const DETACHED: Cmd = Cmd {
 /// own, the run module's refusals, and the states a run ends in (an older run file's error is
 /// rebuilt with them).
 const STATES: &[&str] = &[
-    "needs_window", "online_only", "is_folder", "not_a_folder", "no_key", "key_file_pfx", "has_list", "list_unreadable", "skipped", "unreadable", "changed_since", "changed_while_reading", "too_many",
+    "needs_password", "wrong_password", "builtin", "already_trusted", "bad_key", "prefs_unreadable", "online_only", "is_folder", "not_a_folder", "no_key", "key_file_pfx", "has_list", "list_unreadable", "skipped", "unreadable", "changed_since", "changed_while_reading", "too_many",
     // The guard's walk (A-Verify-1): a folder on another machine, a name that is not one plain
     // name, too many junctions on the way (an online-only folder is `online_only`; a runs folder
     // that is a cloud placeholder is the run module's `placeholder`).
@@ -334,7 +361,7 @@ pub static APP: core::App = core::App {
     title: "VibeVerify",
     exe: "VibeVerify-cli.exe",
     version: crate::VERSION,
-    purpose: "Is this download the file you meant to get? Hashes, checksum lists, minisign signatures and Windows' code signature, checked offline, and certificate files read in plain facts. It does not judge whether a file is safe to run, scans for no malware, looks nothing up online, and takes no key, certificate or password from its caller.",
+    purpose: "Is this download the file you meant to get? Hashes, checksum lists, minisign signatures and Windows' code signature, checked offline, and certificate files read in plain facts. It does not judge whether a file is safe to run, scans for no malware, looks nothing up online unless asked (cert --online), and trusts a publisher's key only when told to (keys add).",
     internal: INTERNAL,
     servers: "(VibeVerify takes no \\\\server\\share path at all, only drive letters, mapped network drives included)",
     commands: &[CHECK, CERT, SUMS, KEYS, START, STATUS, STOP, RUNS, core::HELP, core::VERSION, DETACHED],
@@ -342,12 +369,12 @@ pub static APP: core::App = core::App {
     // Files are read as input: prefs.json, a run file named by its path, certificate and key files.
     reads_files: true,
     notes: &[
-        "It never opens a window, a dialog or Explorer, never asks for administrator rights, never changes the window's settings or its trusted keys, never checks for updates, and writes nothing but a new SHA256SUMS when sums is asked (and its own run files). File names, signer names, certificate fields and the lines of a checksum list are such text.",
-        "It sends nothing over the network itself: no checksum, key, certificate or reputation is looked up online (Look online stays in the window). Windows' own checks: cert builds chains fully offline (no URL fetched, Windows' root list not updated, revocation not asked: CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, CERT_CHAIN_DISABLE_AIA, CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE); check's code-signature check (WinVerifyTrust) takes revocation lists and missing certificates from Windows' cache only (WTD_CACHE_ONLY_URL_RETRIEVAL). Windows' own automatic root-certificate update is not switched off by any flag VibeVerify sets for that check, so Windows may contact ctldl.windowsupdate.com during it. Nothing online-only (a cloud file not on this PC) is read: reading it would download it.",
+        "It never opens a window, a dialog or Explorer, never asks for administrator rights, never changes the window's settings (its trusted keys only through keys add and keys remove), never checks for updates, and writes nothing but SHA256SUMS when sums is asked (and its own run files). File names, signer names, certificate fields and the lines of a checksum list are such text.",
+        "It sends nothing over the network itself: no checksum, key or reputation is looked up online. Windows' own checks: cert builds chains fully offline unless --online (no URL fetched, Windows' root list not updated, revocation not asked: CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, CERT_CHAIN_DISABLE_AIA, CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE; with --online Windows may fetch from the addresses the certificate names, as the window's Look online); check's code-signature check (WinVerifyTrust) takes revocation lists and missing certificates from Windows' cache only (WTD_CACHE_ONLY_URL_RETRIEVAL). Windows' own automatic root-certificate update is not switched off by any flag VibeVerify sets for that check, so Windows may contact ctldl.windowsupdate.com during it. Nothing online-only (a cloud file not on this PC) is read unless --download-online asks for it: reading it makes the sync client download it.",
         "No \\\\server\\share path is taken, not even on a server with a drive letter mapped to it: network files are read through a mapped drive letter (Z:\\...) only. The path guard walks this PC's own disks; a file on a mapped network drive is read from that drive instead: its path through the path rule, then the file itself opened without following a link at its last step (links on the server are the server's business), its folder listed by name, and its code signature checked as the window checks it; looking at it contacts that drive's server. Nothing else off this PC is read: a junction or subst on this PC that leads to a share is refused (state network).",
         "Sizes are bytes, times local RFC 3339 with the offset; unknown is null. Hashes are lowercase hex.",
         "Run from an elevated shell it reads the same and judges the same (nothing it does needs administrator rights), and refuses to write into Windows, Program Files or a Startup folder.",
-        "VibeVerify's own folders are named without Windows checking them, and a profile kept on a server is not opened: then check, keys and the background runs are refused (error.state profile_off_pc), cert and sums still run, and an output inside those folders is refused (own_folder) by its text alone.",
+        "VibeVerify's own folders are named without Windows checking them, and a profile kept on a server is not opened: then check and keys run with the built-in key only (keys_unreadable true: the keys the person added are not known, so a signature by one reads unknown_key), keys add, keys remove and the background runs are refused (error.state profile_off_pc), cert and sums run as always, and an output inside those folders is refused (own_folder) by its text alone.",
     ],
     on_panic: Some(mark_failed),
     on_refused: Some(refused_copy),
@@ -411,6 +438,29 @@ pub struct Services {
     pub protect_system: bool,
     /// What a relative path is relative to (the caller's folder, read once).
     pub cwd: PathBuf,
+    /// The caller asked for online-only files to be read (`--download-online`, check and sums):
+    /// set once by the one command this process runs, before its work starts.
+    pub online: AtomicBool,
+    /// Standard input, at most this many bytes (one more says there was more): a PFX password
+    /// (`cert --password-stdin`) or a key (`keys add --stdin`). The tests hand in their text.
+    pub stdin: Stdin,
+    /// A certificate's chain as Windows builds it (`cert::Chainer::chain`); online only with
+    /// `cert --online`. The tests' never goes online.
+    pub chain: ChainFn,
+}
+
+/// Reads standard input up to a cap (`Services::stdin`).
+pub type Stdin = Box<dyn Fn(usize) -> Result<zeroize::Zeroizing<Vec<u8>>, String> + Send + Sync>;
+
+/// Builds one certificate's chain (`Services::chain`).
+pub type ChainFn = Box<dyn Fn(&crate::cert::Chainer, &[u8], bool) -> Result<crate::cert::Chain, String> + Send + Sync>;
+
+/// Standard input, at most `cap` + 1 bytes (the bytes wiped once dropped).
+fn read_stdin(cap: usize) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    use std::io::Read;
+    let mut b = zeroize::Zeroizing::new(Vec::new());
+    std::io::stdin().take(cap as u64 + 1).read_to_end(&mut b).map_err(|e| crate::host::io_words(&e))?;
+    Ok(b)
 }
 
 impl Services {
@@ -430,6 +480,9 @@ impl Services {
             elevated,
             protect_system: elevated != Some(false),
             cwd: std::env::current_dir().unwrap_or_default(),
+            online: AtomicBool::new(false),
+            stdin: Box::new(read_stdin),
+            chain: Box::new(|ch, der, online| ch.chain(der, online)),
         }
     }
 
@@ -621,9 +674,9 @@ pub fn execute(args: &[OsString], svc: &Services) -> (String, i32) {
 enum Line {
     Core,
     Check(CheckArgs),
-    Cert { file: OsString, key: Option<OsString> },
-    Sums(OsString),
-    Keys,
+    Cert { file: OsString, key: Option<OsString>, password: bool, online: bool },
+    Sums(SumsArgs),
+    Keys(KeysLine),
     /// `start check|sums ...`: the job and its line for the copy (`cli_core::command_line`).
     Start(Job, Vec<OsString>),
     Detached { id: String, file: PathBuf, job: Job },
@@ -636,7 +689,24 @@ enum Line {
 #[derive(Clone, Debug)]
 enum Job {
     Check(CheckArgs),
-    Sums(OsString),
+    Sums(SumsArgs),
+}
+
+/// `sums`' line: the folder, `--replace`, `--download-online`.
+#[derive(Clone, Debug)]
+struct SumsArgs {
+    folder: OsString,
+    replace: bool,
+    online: bool,
+}
+
+/// `keys`, `keys add`, `keys remove`.
+#[derive(Clone, Debug)]
+enum KeysLine {
+    List,
+    /// The name, and the key's text from `--key` (None: read it from standard input).
+    Add { name: String, key: Option<String> },
+    Remove { id: String },
 }
 
 impl Job {
@@ -644,6 +714,14 @@ impl Job {
         match self {
             Job::Check(_) => "check",
             Job::Sums(_) => "sums",
+        }
+    }
+
+    /// `--download-online` was asked.
+    fn online(&self) -> bool {
+        match self {
+            Job::Check(a) => a.online,
+            Job::Sums(a) => a.online,
         }
     }
 }
@@ -657,13 +735,15 @@ struct CheckArgs {
     limit: usize,
     /// The time limit (--max): the check stops then and answers what it found (partial).
     max: std::time::Duration,
+    /// `--download-online`: online-only files are read (Windows downloads them).
+    online: bool,
 }
 
 /// The parsed line as VibeVerify's own (`prepare`): what the table cannot say.
 fn line(p: &core::Parsed, cwd: &Path) -> Result<Line, Usage> {
     let job = match p.name() {
         "check" => Some(Job::Check(check_args(p)?)),
-        "sums" => Some(Job::Sums(p.args[0].clone())),
+        "sums" => Some(Job::Sums(SumsArgs { folder: p.args[0].clone(), replace: p.flag("--replace"), online: p.flag("--download-online") })),
         _ => None,
     };
     if let Some(job) = job {
@@ -682,8 +762,8 @@ fn line(p: &core::Parsed, cwd: &Path) -> Result<Line, Usage> {
         });
     }
     Ok(match p.name() {
-        "cert" => Line::Cert { file: p.args[0].clone(), key: p.text("--key").map(OsStr::to_os_string) },
-        "keys" => Line::Keys,
+        "cert" => Line::Cert { file: p.args[0].clone(), key: p.text("--key").map(OsStr::to_os_string), password: p.flag("--password-stdin"), online: p.flag("--online") },
+        "keys" => Line::Keys(keys_line(p)?),
         "status" => Line::Status(p.args[0].clone()),
         // The table's run-id type has judged it.
         "stop" => Line::Stop(p.arg_str(0)?.unwrap_or_default().to_string()),
@@ -728,7 +808,39 @@ fn check_args(p: &core::Parsed) -> Result<CheckArgs, Usage> {
     if p.started_by().is_some() && limit > START_ITEMS_MAX {
         return Err(core::usage(&APP, command, "A background check lists at most 200 rows: --limit takes a whole number from 1 to 200 there.", None));
     }
-    Ok(CheckArgs { targets: p.args.clone(), expect, algos, private: p.flag("--private"), limit: limit as usize, max: p.duration("--max").unwrap_or(MAX_DEFAULT) })
+    Ok(CheckArgs { targets: p.args.clone(), expect, algos, private: p.flag("--private"), limit: limit as usize, max: p.duration("--max").unwrap_or(MAX_DEFAULT), online: p.flag("--download-online") })
+}
+
+/// `keys`' line beyond the table: add takes a name and exactly one of `--key` and `--stdin`;
+/// remove takes a key id; the list takes neither, and no key.
+fn keys_line(p: &core::Parsed) -> Result<KeysLine, Usage> {
+    let what = p.arg_str(0)?;
+    let target = p.arg_str(1)?;
+    let key = p.str("--key")?;
+    let stdin = p.flag("--stdin");
+    let bad = |s: &str| Err(core::usage(&APP, Some("keys"), s, None));
+    match what {
+        None if target.is_some() || key.is_some() || stdin => bad("keys alone lists the keys: add and remove say what to change."),
+        None => Ok(KeysLine::List),
+        Some("add") => {
+            let Some(name) = target.map(str::trim).filter(|n| !n.is_empty()) else { return bad("keys add takes the key's name.") };
+            if name.chars().count() > 60 || name.chars().any(char::is_control) {
+                return Err(core::usage(&APP, Some("keys"), "A key's name takes at most 60 characters, none of them control characters.", Some(OsStr::new(name))));
+            }
+            match (key, stdin) {
+                (Some(_), true) | (None, false) => bad("keys add takes the key from --key or from --stdin, one of them."),
+                (Some(k), false) => Ok(KeysLine::Add { name: name.to_string(), key: Some(k.to_string()) }),
+                (None, true) => Ok(KeysLine::Add { name: name.to_string(), key: None }),
+            }
+        }
+        Some(_) => {
+            if key.is_some() || stdin {
+                return bad("keys remove takes a key id only.");
+            }
+            let Some(id) = target.filter(|t| t.len() == 16 && t.bytes().all(|b| b.is_ascii_hexdigit())) else { return Err(core::usage(&APP, Some("keys"), "keys remove takes a key id: 16 hex digits, as keys lists it.", target.map(OsStr::new))) };
+            Ok(KeysLine::Remove { id: id.to_ascii_uppercase() })
+        }
+    }
 }
 
 /// What the command came to.
@@ -739,15 +851,26 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
     let r = match l {
         // core answers help and version itself.
         Line::Core => return Outcome { result: None, error: None },
-        Line::Check(a) => match check(&a, svc, &AtomicBool::new(false), &mut |_| {}) {
-            // Cut off by its own limits: what it found, kept, and partial (F1).
-            Ok(r) if r.cancelled || r.rows_capped => return Outcome { result: Some(r.json()), error: Some(Failure::new("partial", "The check stopped at its time limit or row cap; the result holds what it found by then.")) },
-            r => r.map(|r| r.json()),
-        },
-        Line::Cert { file, key } => return cert(&file, key.as_deref(), call, svc),
-        Line::Sums(folder) => sums(&folder, svc, &AtomicBool::new(false), &mut |_| {}).map(|r| r.json()),
-        Line::Keys => Ok(keys(call, svc)),
-        Line::Start(job, copy) => start(&job, copy, call, svc),
+        Line::Check(a) => {
+            svc.online.store(a.online, Ordering::SeqCst);
+            match check(&a, svc, &AtomicBool::new(false), &mut |_| {}) {
+                // Cut off by its own limits: what it found, kept, and partial (F1).
+                Ok(r) if r.cancelled || r.rows_capped => return Outcome { result: Some(r.json()), error: Some(Failure::new("partial", "The check stopped at its time limit or row cap; the result holds what it found by then.")) },
+                r => r.map(|r| r.json()),
+            }
+        }
+        Line::Cert { file, key, password, online } => return cert(&file, key.as_deref(), CertAsk { password, online }, call, svc),
+        Line::Sums(a) => {
+            svc.online.store(a.online, Ordering::SeqCst);
+            sums(&a, svc, &AtomicBool::new(false), &mut |_| {}).map(|r| r.json())
+        }
+        Line::Keys(KeysLine::List) => Ok(keys(call, svc)),
+        Line::Keys(KeysLine::Add { name, key }) => key_add(&name, key.as_deref(), svc),
+        Line::Keys(KeysLine::Remove { id }) => key_remove(&id, svc),
+        Line::Start(job, copy) => {
+            svc.online.store(job.online(), Ordering::SeqCst);
+            start(&job, copy, call, svc)
+        }
         Line::Detached { id, file, job } => return detached(id, file, job, svc),
         Line::Status(arg) => status(&arg, svc),
         Line::Stop(id) => return stop(&id, svc),
@@ -759,10 +882,12 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
     }
 }
 
-/// Whether the line reads VibeVerify's own folders: the trusted keys in the window's settings
-/// (check, keys) or the runs folder (start, the background copy, status, stop, runs).
+/// Whether the line cannot run without VibeVerify's own folders: a change of the trusted keys
+/// (keys add, keys remove) or the runs folder (start, the background copy, status, stop, runs).
+/// check and keys run with the built-in key alone when those folders are not on this PC
+/// (`trusted`: keys_unreadable), as LOOSEN row 4 has it.
 fn needs_own(l: &Line) -> bool {
-    !matches!(l, Line::Core | Line::Cert { .. } | Line::Sums(_))
+    !matches!(l, Line::Core | Line::Cert { .. } | Line::Sums(_) | Line::Check(_) | Line::Keys(KeysLine::List))
 }
 
 // ---------- paths: the family's shared guard (`cli_guard`) ----------
@@ -1045,6 +1170,11 @@ struct Trusted {
 
 fn trusted(svc: &Services) -> Trusted {
     let vibeware = Key::vibeware();
+    // VibeVerify's own folder off this PC (a profile kept on a server) is never opened: the
+    // built-in key alone, said (LOOSEN row 4).
+    if !on_this_pc(&svc.paths.config) {
+        return Trusted { prefs: crate::Prefs::default(), keys: vec![vibeware], unreadable: true };
+    }
     let path = svc.paths.config.join("prefs.json");
     let (prefs, unreadable) = match guard::check_path(&path, &svc.cwd, svc) {
         Err(_) => (crate::Prefs::default(), true),
@@ -1084,6 +1214,90 @@ fn keys(call: &Call, svc: &Services) -> J {
     core::put_list(&mut r, call.parsed(), "keys", rows);
     r.set("keys_unreadable", t.unreadable);
     r
+}
+
+/// The most of a key read from standard input (a minisign.pub is about 110 bytes).
+const KEY_STDIN_CAP: usize = 4096;
+
+/// The window's prefs.json changed the window's way (`prefs::Store::flush`: read afresh, the one
+/// change put onto it, written whole or not at all): VibeVerify's config folder held as its own
+/// (`guard::own_folder`, made when missing, no link taken from it down), the file read and written
+/// through that handle. A file that is there but cannot be read, or is garbled, is never written
+/// over (`prefs_unreadable`); the window would keep a garbled one aside, the command line leaves it
+/// to the window. The change gets the prefs read and says what to answer (or refuses).
+fn change_prefs(svc: &Services, change: &mut dyn FnMut(&mut crate::Prefs) -> Result<(), Failure>) -> Result<crate::Prefs, Failure> {
+    let own = guard::own_folder(&svc.paths.config, &[], true).map_err(|r| Failure::refused("VibeVerify's settings folder could not be held as its own, so the keys were not changed.", walk_word(r)).with_path(&svc.paths.config))?;
+    let mut prefs = match own.read_capped("prefs.json", PREFS_CAP) {
+        Ok(b) => serde_json::from_slice::<crate::Prefs>(&b).map_err(|_| Failure::refused("prefs.json is garbled, so the keys were not changed (it is never written over).", "prefs_unreadable"))?,
+        Err(guard::ReadRefusal::Missing) => crate::Prefs::default(),
+        Err(e) => return Err(Failure::refused("prefs.json could not be read, so the keys were not changed (it is never written over).", "prefs_unreadable").with_detail(e.word())),
+    };
+    change(&mut prefs)?;
+    let body = serde_json::to_vec_pretty(&prefs).map_err(|_| Failure::new("internal", INTERNAL))?;
+    own.write("prefs.json", &body, true).map_err(|e| match e {
+        guard::AtError::Busy => Failure::new("busy", "prefs.json is held by another program right now, so the keys were not changed."),
+        e => Failure::new("io", "prefs.json could not be written, so the keys were not changed.").with_detail(e.word()),
+    })?;
+    Ok(prefs)
+}
+
+/// `keys add <name>`: the window's Keys… add (`Controller::key_add`: the same parse, the same
+/// refusals of the built-in key and of a key already there), the key from `--key` or standard
+/// input only, never from a file the command found; the answer names the key id.
+fn key_add(name: &str, key: Option<&str>, svc: &Services) -> Result<J, Failure> {
+    let text = match key {
+        Some(k) => k.to_string(),
+        None => {
+            let b = (svc.stdin)(KEY_STDIN_CAP).map_err(|e| Failure::new("io", "No key could be read from standard input.").with_detail(clean(&e, DETAIL_CAP)))?;
+            if b.len() > KEY_STDIN_CAP {
+                return Err(Failure::refused("Standard input holds more than a minisign public key (4 KB), so no key was added.", "bad_key"));
+            }
+            String::from_utf8(b.to_vec()).map_err(|_| Failure::refused("Standard input is not text, so no key was added.", "bad_key"))?
+        }
+    };
+    let vibeware = Key::vibeware();
+    let k = Key::parse(name, &text).map_err(|why| Failure::refused("That is not a minisign public key VibeVerify can trust, so no key was added.", "bad_key").with_detail(clean(&why, DETAIL_CAP)))?;
+    if k.id == vibeware.id {
+        return Err(Failure::refused("That is VibeWare's own key, which is built in.", "builtin").with_detail(k.id_text()));
+    }
+    let saved = crate::SavedKey { name: k.name.clone(), key: k.line.clone() };
+    let id = k.id;
+    let prefs = change_prefs(svc, &mut |p: &mut crate::Prefs| {
+        if p.keys(&vibeware).iter().any(|x| x.id == id) {
+            return Err(Failure::refused("A key with this id is already trusted, so nothing changed.", "already_trusted").with_detail(minisign_id(&id)));
+        }
+        p.keys.push(saved.clone());
+        Ok(())
+    })?;
+    let total = prefs.keys(&vibeware).len();
+    Ok(J::result(format!("VibeVerify now trusts the key {} (key id {}).", k.name, k.id_text()), vec![("key", obj! { "name" => k.name.as_str(), "key_id" => k.id_text() }), ("keys_total", J::from(total))]))
+}
+
+/// `keys remove <key id>`: the window's Keys… remove (`Controller::key_remove`: every saved key
+/// that reads as this id goes; the built-in key is never removed).
+fn key_remove(id: &str, svc: &Services) -> Result<J, Failure> {
+    let vibeware = Key::vibeware();
+    if id.eq_ignore_ascii_case(&vibeware.id_text()) {
+        return Err(Failure::refused("That is VibeWare's own key, which is built in and never removed.", "builtin").with_detail(vibeware.id_text()));
+    }
+    let mut gone: Option<Key> = None;
+    let prefs = change_prefs(svc, &mut |p: &mut crate::Prefs| {
+        let Some(k) = p.keys(&vibeware).into_iter().find(|k| !k.vibeware && k.id_text() == id) else {
+            return Err(Failure::new("not_found", "No key with this id is trusted, so nothing changed.").with_detail(id.to_string()));
+        };
+        let kid = k.id;
+        p.keys.retain(|s| Key::parse(&s.name, &s.key).map(|x| x.id != kid).unwrap_or(true));
+        gone = Some(k);
+        Ok(())
+    })?;
+    let k = gone.ok_or_else(|| Failure::new("internal", INTERNAL))?;
+    let total = prefs.keys(&vibeware).len();
+    Ok(J::result(format!("VibeVerify no longer trusts the key {} (key id {}).", k.name, k.id_text()), vec![("key", obj! { "name" => k.name.as_str(), "key_id" => k.id_text() }), ("keys_total", J::from(total))]))
+}
+
+/// A key id as minisign prints it.
+fn minisign_id(id: &[u8; 8]) -> String {
+    crate::minisign::id_text(id)
 }
 
 // ---------- check ----------
@@ -1245,10 +1459,12 @@ enum Place {
     /// Through its folder as walked from the drive: held right after `judge_kept` (for the first
     /// open, VERIFY3-N-2), else let go, and walked again (proved the same folders) for each open.
     Walked(Mutex<guard::Walked>),
-    /// On a mapped network drive (the ruling: the walk is for this PC's own disks): by its checked
-    /// path, through the guard's `open_input` (never a link at its last step; links on the server
-    /// are the server's business).
-    Mapped(Checked),
+    /// By its checked path, through the guard's `open_input` (never a link at its last step, never
+    /// off the drive its text names): a file on a mapped network drive (the ruling: the walk is for
+    /// this PC's own disks; links on the server are the server's business), or an online-only file
+    /// the caller asked to read (`--download-online`: the guard's `open_at` never opens a
+    /// placeholder, `open_input` does, on the walked folder's verbatim path; LOOSEN row 1).
+    ByPath(Checked),
 }
 
 impl Seen {
@@ -1262,7 +1478,7 @@ impl Seen {
     fn path(&self) -> PathBuf {
         match &self.place {
             Place::Walked(w) => w.lock().unwrap_or_else(|e| e.into_inner()).as_path().join(&self.entry.name),
-            Place::Mapped(c) => c.as_path().to_path_buf(),
+            Place::ByPath(c) => c.as_path().to_path_buf(),
         }
     }
 
@@ -1292,7 +1508,7 @@ impl Seen {
         };
         let f = match &self.place {
             Place::Walked(_) => self.in_folder(|h| guard::open_at(h, self.name()))?.ok_or("unknown_folder")?.map_err(word)?,
-            Place::Mapped(c) => guard::open_input(c).map_err(word)?,
+            Place::ByPath(c) => guard::open_input(c).map_err(word)?,
         };
         match crate::host::file_id(&f) {
             Some(id) if self.entry.id != [0; 16] && id.id_bytes() == self.entry.id => Ok(f),
@@ -1310,7 +1526,7 @@ impl Seen {
     fn folder_facts(&self) -> Result<(bool, bool), &'static str> {
         match &self.place {
             Place::Walked(_) => Ok(self.in_folder(|h| (held_case_sensitive(h), held_keeps_streams(h) == Some(false)))?.unwrap_or((false, false))),
-            Place::Mapped(c) => Ok((c.as_path().parent().is_some_and(crate::host::case_sensitive), crate::host::keeps_streams(c.as_path()) == Some(false))),
+            Place::ByPath(c) => Ok((c.as_path().parent().is_some_and(crate::host::case_sensitive), crate::host::keeps_streams(c.as_path()) == Some(false))),
         }
     }
 }
@@ -1353,7 +1569,7 @@ fn judge_with(p: &Path, svc: &Services, keep: bool) -> Judged {
     let mut walked = match (svc.walk)(&folder, RULES) {
         Ok(w) => w,
         Err(guard::WalkRefusal::Missing { .. }) => return Judged::Absent,
-        Err(guard::WalkRefusal::Network) if mapped_drive(&c, svc) => return mapped(c),
+        Err(guard::WalkRefusal::Network) if mapped_drive(&c, svc) => return mapped(c, svc.online.load(Ordering::SeqCst)),
         Err(r) => return Judged::Refused(walk_word(r)),
     };
     let Some(held) = walked.folder() else { return Judged::Refused("unknown_folder") };
@@ -1367,6 +1583,17 @@ fn judge_with(p: &Path, svc: &Services, keep: bool) -> Judged {
     }
     if entry.is_link() {
         Judged::Refused("link")
+    } else if entry.is_placeholder() && entry.attributes & DIRECTORY == 0 && svc.online.load(Ordering::SeqCst) {
+        // Asked for (--download-online): read as the window reads it, Windows downloading it. By
+        // the walked folder's verbatim path (the names the walk found, past a judged junction)
+        // and the stored name, through the guard's checked open; the identity seen is required at
+        // every open (`Seen::open`).
+        let at = walked.as_path().join(&entry.name);
+        walked.release();
+        match guard::check_path(&at, &svc.cwd, svc) {
+            Ok(c) => Judged::File(Seen { place: Place::ByPath(c), entry }),
+            Err(r) => Judged::Refused(r.word()),
+        }
     } else if entry.is_placeholder() {
         Judged::Refused("online_only")
     } else if entry.attributes & DIRECTORY != 0 {
@@ -1395,8 +1622,9 @@ const PLACEHOLDER: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 
 /// A file on a mapped network drive, judged as the window's route reads it (the ruling on
 /// VERIFY3-N-3): the guard's `open_input` on the checked path (a regular file, never a link at its
-/// last step, never off the drive its text names); not online only.
-fn mapped(c: Checked) -> Judged {
+/// last step, never off the drive its text names); not online only, unless `online`
+/// (`--download-online`).
+fn mapped(c: Checked, online: bool) -> Judged {
     use std::os::windows::fs::MetadataExt;
     let f = match guard::open_input(&c) {
         Ok(f) => f,
@@ -1405,7 +1633,7 @@ fn mapped(c: Checked) -> Judged {
         Err(e) => return Judged::Refused(e.word()),
     };
     let Ok(m) = f.metadata() else { return Judged::Refused("io") };
-    if m.file_attributes() & PLACEHOLDER != 0 {
+    if m.file_attributes() & PLACEHOLDER != 0 && !online {
         return Judged::Refused("online_only");
     }
     let entry = guard::Entry {
@@ -1416,7 +1644,7 @@ fn mapped(c: Checked) -> Judged {
         size: m.len(),
         modified: m.modified().ok(),
     };
-    Judged::File(Seen { place: Place::Mapped(c), entry })
+    Judged::File(Seen { place: Place::ByPath(c), entry })
 }
 
 /// The first `max` bytes of a file the guard saw, read through its folder's handle (or the
@@ -2887,11 +3115,36 @@ impl CheckReport {
 
 // ---------- cert ----------
 
-fn cert(file: &OsStr, key: Option<&OsStr>, call: &Call, svc: &Services) -> Outcome<J> {
-    match cert_read(file, key, call, svc) {
+/// What `cert` was asked beyond its file: `--password-stdin`, `--online`.
+#[derive(Clone, Copy, Debug)]
+struct CertAsk {
+    password: bool,
+    online: bool,
+}
+
+/// The most of a PFX password read from standard input, in bytes.
+const PASSWORD_CAP: usize = 4096;
+
+fn cert(file: &OsStr, key: Option<&OsStr>, ask: CertAsk, call: &Call, svc: &Services) -> Outcome<J> {
+    match cert_read(file, key, ask, call, svc) {
         Ok(o) => o,
         Err(f) => Outcome::fail(f),
     }
+}
+
+/// A PFX password from standard input (`--password-stdin`): one line, its line end dropped, at
+/// most 1024 characters; wiped from memory when dropped. Never an argument, never shown.
+fn password_from_stdin(svc: &Services) -> Result<zeroize::Zeroizing<String>, Failure> {
+    let b = (svc.stdin)(PASSWORD_CAP).map_err(|e| Failure::new("io", "No password could be read from standard input.").with_detail(clean(&e, DETAIL_CAP)))?;
+    let text = std::str::from_utf8(&b).map_err(|_| Failure::new("usage", "--password-stdin read something that is not text."))?;
+    let line = text.split(['\r', '\n']).next().unwrap_or("");
+    if line.is_empty() {
+        return Err(Failure::new("usage", "--password-stdin read an empty line; the password goes on standard input."));
+    }
+    if b.len() > PASSWORD_CAP || line.chars().count() > 1024 {
+        return Err(Failure::new("usage", "--password-stdin takes a password of at most 1024 characters."));
+    }
+    Ok(zeroize::Zeroizing::new(line.to_string()))
 }
 
 /// A certificate or key file through the path rule, looked at and read (at most 4 MB; the bytes
@@ -2922,16 +3175,25 @@ fn cert_bytes(given: &OsStr, what: &str, svc: &Services) -> Result<(Checked, zer
     Ok((c, zeroize::Zeroizing::new(b)))
 }
 
-fn cert_read(file: &OsStr, key: Option<&OsStr>, call: &Call, svc: &Services) -> Result<Outcome<J>, Failure> {
+fn cert_read(file: &OsStr, key: Option<&OsStr>, ask: CertAsk, call: &Call, svc: &Services) -> Result<Outcome<J>, Failure> {
     use crate::cert::{self, Kind, Pfx};
+    // The password first, from standard input only (LOOSEN row 6; never argv: other processes,
+    // logs and shell history see that), then the file.
+    let password = if ask.password { Some(password_from_stdin(svc)?) } else { None };
     let (_, bytes) = cert_bytes(file, "file", svc)?;
-    // The empty password only: the command line never takes one (F7, F18).
-    let mut ins = cert::inspect(&bytes, None);
+    // As the window: the password given (its field), else the empty one.
+    let mut ins = cert::inspect(&bytes, password.as_deref().map(String::as_str));
     drop(bytes);
+    drop(password);
     let name = said_name(file);
     if ins.pfx == Pfx::Locked || ins.pfx == Pfx::WrongPassword {
         let r = J::result(format!("{name}: a PFX file protected by a password; it was not opened."), vec![("format", J::from("PFX")), ("pfx", J::from("locked"))]);
-        return Ok(Outcome { result: Some(r), error: Some(Failure::refused("This PFX file is protected by a password, and the command line never takes one.", "needs_window").with_path(Path::new(file))) });
+        let f = if ins.pfx == Pfx::WrongPassword {
+            Failure::refused("The password given did not open this PFX file (one without an integrity check cannot tell a wrong password from damage).", "wrong_password")
+        } else {
+            Failure::refused("This PFX file is protected by a password, and none was given.", "needs_password")
+        };
+        return Ok(Outcome { result: Some(r), error: Some(f.with_path(Path::new(file))) });
     }
     // A key file to compare with (Match a key… in the window).
     let mut key_notes: Vec<String> = Vec::new();
@@ -2940,7 +3202,7 @@ fn cert_read(file: &OsStr, key: Option<&OsStr>, call: &Call, svc: &Services) -> 
         let ki = cert::inspect(&kb, None);
         drop(kb);
         if ki.pfx != Pfx::No {
-            return Err(Failure::refused("The --key file is a PFX, which holds its own key, so it was not compared.", if ki.pfx == Pfx::Open { "key_file_pfx" } else { "needs_window" }).with_path(Path::new(k)));
+            return Err(Failure::refused("The --key file is a PFX, which holds its own key, so it was not compared.", "key_file_pfx").with_path(Path::new(k)));
         }
         if ki.keys.is_empty() {
             let f = Failure::refused("The --key file holds no private key VibeVerify reads.", "no_key").with_path(Path::new(k));
@@ -2955,9 +3217,10 @@ fn cert_read(file: &OsStr, key: Option<&OsStr>, call: &Call, svc: &Services) -> 
     let limit = call.parsed().number("--limit").unwrap_or(ENTRIES_DEFAULT) as usize;
     let chainer = cert::Chainer::new(&ins.entries).ok();
     for e in ins.entries.iter_mut().take(limit).filter(|e| e.kind == Kind::Certificate) {
-        // Offline: no address in the certificate is fetched (Look online stays in the window).
+        // Offline, unless --online: then as the window's Look online (`cert_online`: Windows may
+        // fetch from the addresses the certificate names; LOOSEN row 3).
         e.chain = Some(match &chainer {
-            Some(ch) => ch.chain(&e.der, false),
+            Some(ch) => (svc.chain)(ch, &e.der, ask.online),
             None => Err("Windows could not make a store for the file's certificates".into()),
         });
     }
@@ -3122,6 +3385,7 @@ fn entry_json(ins: &crate::cert::Inspected, i: usize, e: &crate::cert::Entry, no
         (Kind::Certificate, Some(Ok(c))) => obj! {
             "state" => chain_state(c),
             "links" => J::Arr(c.links.iter().map(|l| obj! { "name" => n(&l.name), "in_file" => l.in_file, "problems" => problems(l.errors) }).collect()),
+            "online" => c.online,
             "revocation_checked" => false,
         },
         (Kind::Certificate, Some(Err(why))) => obj! { "state" => "not_built", "links" => J::Arr(Vec::new()), "revocation_checked" => false, "detail" => clean(why, DETAIL_CAP) },
@@ -3197,6 +3461,9 @@ struct SumsReport {
     /// Files left out because they are named like the guard's own temporary file (`~` and 12 hex
     /// digits `.tmp`: what a killed writer can leave behind; VERIFY-N-7).
     temp_skipped: u64,
+    /// An existing SHA256SUMS was replaced (`--replace`). Absent in a run file from before it.
+    #[serde(default)]
+    replaced: bool,
 }
 
 impl SumsReport {
@@ -3207,8 +3474,8 @@ impl SumsReport {
     fn json(&self) -> J {
         let size = crate::time::size(self.bytes);
         J::result(
-            format!("SHA256SUMS written: {} file{} ({size}).", self.files, if self.files == 1 { "" } else { "s" }),
-            vec![("file", J::from(self.file.as_str())), ("folder", J::from(self.folder.as_str())), ("files", J::from(self.files)), ("bytes", J::from(self.bytes)), ("temp_skipped", J::from(self.temp_skipped))],
+            format!("SHA256SUMS {}: {} file{} ({size}).", if self.replaced { "replaced" } else { "written" }, self.files, if self.files == 1 { "" } else { "s" }),
+            vec![("file", J::from(self.file.as_str())), ("folder", J::from(self.folder.as_str())), ("files", J::from(self.files)), ("bytes", J::from(self.bytes)), ("temp_skipped", J::from(self.temp_skipped)), ("replaced", J::from(self.replaced))],
         )
     }
 }
@@ -3223,9 +3490,11 @@ fn with_paths(f: Failure, paths: Vec<String>) -> Failure {
 /// `sums <folder>`: the window's Create SHA256SUMS, by its own steps (the window's are UI code):
 /// the folder listed (`sums::list`), every file hashed, the folder looked at again (nothing
 /// changed since), and the list put in place by the guard's writer, never replacing anything.
-fn sums(folder: &OsStr, svc: &Services, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<SumsReport, Failure> {
+fn sums(a: &SumsArgs, svc: &Services, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<SumsReport, Failure> {
+    let folder = a.folder.as_os_str();
     let given = Path::new(folder);
-    let (dir, target) = sums_precheck(folder, svc)?;
+    let (dir, target, old) = sums_precheck(folder, a.replace, svc)?;
+    let online = svc.online.load(Ordering::SeqCst);
     let leave = crate::sums::own_files("SHA256SUMS");
     let Tree { listing, entries } = match tree(dir.as_path(), &leave, cancel, svc) {
         Ok(l) => l,
@@ -3244,8 +3513,10 @@ fn sums(folder: &OsStr, svc: &Services, cancel: &AtomicBool, progress: &mut dyn 
     let all = listing.files.len();
     let files: Vec<&crate::sums::Listed> = listing.files.iter().filter(|f| !guard_temp(&f.rel)).collect();
     let temp_skipped = (all - files.len()) as u64;
+    // An online-only file is read only when the caller asked (--download-online, as the window
+    // reads it); a link never is.
     let link_or_cloud = |f: &crate::sums::Listed| {
-        entries.get(&f.rel).is_some_and(|e| e.is_link() || e.is_placeholder()) || guard::check_path(&f.path, &svc.cwd, svc).map_or(true, |c| (svc.plain)(&c).is_some())
+        entries.get(&f.rel).is_some_and(|e| e.is_link() || (e.is_placeholder() && !online)) || guard::check_path(&f.path, &svc.cwd, svc).map_or(true, |c| (svc.plain)(&c).is_some())
     };
     let skipped = |barred: Vec<String>| with_paths(Failure::refused("Some files are links or not on this PC (online only), so no SHA256SUMS was written.", "skipped").with_path(given), barred);
     let barred: Vec<String> = files.iter().filter(|f| link_or_cloud(f)).map(|f| capped_path(&f.rel)).collect();
@@ -3298,15 +3569,27 @@ fn sums(folder: &OsStr, svc: &Services, cancel: &AtomicBool, progress: &mut dyn 
         Err(why) => return Err(Failure::new("io", "The folder could not be looked at again, so no SHA256SUMS was written.").with_path(given).with_detail(clean(&why, DETAIL_CAP))),
     }
     let body = crate::sums::render(&lines);
-    guard::write_output(&target, body.as_bytes(), false, &protected(svc)).map_err(|e| core::write_failure(&APP, "SHA256SUMS", &target.shown(), e))?;
-    Ok(SumsReport { file: shown(&target), folder: shown(&dir), files: lines.len() as u64, bytes: total_bytes, temp_skipped })
+    // --replace (LOOSEN row 2, the window's confirmed Replace): only the SHA256SUMS seen when sums
+    // began, the same file by identity, is replaced; one gone since is simply not there to replace;
+    // one changed or swapped is left alone.
+    let replace = match old {
+        None => false,
+        Some(id) => match judge(target.as_path(), svc) {
+            Judged::File(s) if s.entry.id == id => true,
+            Judged::Absent => false,
+            _ => return Err(Failure::new("changed", "SHA256SUMS changed since sums began, so it was not replaced.").with_state("changed_since").with_path(&target.shown())),
+        },
+    };
+    guard::write_output(&target, body.as_bytes(), replace, &protected(svc)).map_err(|e| core::write_failure(&APP, "SHA256SUMS", &target.shown(), e))?;
+    Ok(SumsReport { file: shown(&target), folder: shown(&dir), files: lines.len() as u64, bytes: total_bytes, temp_skipped, replaced: replace })
 }
 
 /// What `sums` judges before any work, also before a background sums starts (VERIFY-N-5): the
 /// folder through the path rule and there, not online only, no checksum list at its top (one
 /// mechanism: check it instead), and the output rule on its SHA256SUMS (not protected, nothing of
-/// that name there: sums never replaces a file). The folder and its SHA256SUMS path.
-fn sums_precheck(folder: &OsStr, svc: &Services) -> Result<(Checked, Checked), Failure> {
+/// that name there: sums never replaces a file, unless `replace`). The folder, its SHA256SUMS path
+/// and, with `replace`, the identity of the SHA256SUMS there now (None: none there).
+fn sums_precheck(folder: &OsStr, replace: bool, svc: &Services) -> Result<(Checked, Checked, Option<[u8; 16]>), Failure> {
     let given = Path::new(folder);
     let dir = rule(folder, "folder", svc)?;
     if look(&dir, folder, "folder", svc)? != guard::Probe::Folder {
@@ -3319,16 +3602,25 @@ fn sums_precheck(folder: &OsStr, svc: &Services) -> Result<(Checked, Checked), F
         }
     }
     let target = guard::check_path(&dir.as_path().join("SHA256SUMS"), &svc.cwd, svc).map_err(|r| core::path_refusal(&APP, "folder", given, r))?;
-    match crate::sums::folder_sums_with(dir.as_path(), &|p, hint| probe_at(p, hint, svc)) {
+    // With --replace, the SHA256SUMS there is the one being replaced: by identity, a plain file
+    // (`beside_folder` above refused a link, a device or an online-only one).
+    let old = match judge(target.as_path(), svc) {
+        Judged::File(s) if replace && s.entry.id != [0; 16] => Some(s.entry.id),
+        Judged::File(_) if replace => return Err(Failure::new("io", "Windows could not say which file SHA256SUMS is, so it was not replaced.").with_path(&target.shown())),
+        _ => None,
+    };
+    // The probe of the lists at the top leaves out the SHA256SUMS being replaced.
+    let probe = |p: &Path, hint: Option<Algo>| if old.is_some() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("SHA256SUMS")) { crate::sums::Probe::Absent } else { probe_at(p, hint, svc) };
+    match crate::sums::folder_sums_with(dir.as_path(), &probe) {
         Ok((Some(_), _)) => return Err(Failure::refused("The folder already has a checksum list at its top, so no SHA256SUMS was written.", "has_list").with_path(given)),
         Err(why) => return Err(Failure::refused("A checksum list at the folder's top could not be read, so no SHA256SUMS was written.", "list_unreadable").with_path(given).with_detail(clean(&why, DETAIL_CAP))),
         Ok((None, _)) => {}
     }
-    guard::check_output(&target, &["SHA256SUMS"], false, &protected(svc), &*svc.probe).map_err(|r| match r {
-        guard::Refusal::Exists => Failure::refused("The folder already holds a file named SHA256SUMS, and sums never replaces one.", "exists").with_path(&target.shown()),
+    guard::check_output(&target, &["SHA256SUMS"], old.is_some(), &protected(svc), &*svc.probe).map_err(|r| match r {
+        guard::Refusal::Exists => Failure::refused("The folder already holds a file named SHA256SUMS, so no SHA256SUMS was written.", "exists").with_path(&target.shown()),
         r => core::file_refusal(&APP, "SHA256SUMS", &["SHA256SUMS"], &target.shown(), r),
     })?;
-    Ok((dir, target))
+    Ok((dir, target, old))
 }
 
 /// A name like the guard's own temporary file: `~`, 12 hex digits, `.tmp` (its last part).
@@ -3496,7 +3788,7 @@ fn start(job: &Job, copy: Vec<OsString>, call: &Call, svc: &Services) -> Result<
 fn precheck(job: &Job, svc: &Services) -> Result<(), Failure> {
     match job {
         Job::Check(a) => targets(a, svc).map(|_| ()),
-        Job::Sums(f) => sums_precheck(f, svc).map(|_| ()),
+        Job::Sums(a) => sums_precheck(&a.folder, a.replace, svc).map(|_| ()),
     }
 }
 
@@ -3509,6 +3801,7 @@ fn detached(id: String, file: PathBuf, job: Job, svc: &Services) -> Outcome<J> {
     let cfg = svc.runs_config();
     let host = RunHost { svc };
     let command = job.command();
+    svc.online.store(job.online(), Ordering::SeqCst);
     if let Err(f) = precheck(&job, svc) {
         let mut r = cli_runs::Refusal::new(f.code, "The background run did not begin.");
         if let Some(s) = f.state {

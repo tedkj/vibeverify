@@ -52,10 +52,10 @@ never advice.
 |---|---|
 | `help` | Every command, option, default, example and result field |
 | `version` | The app, its version, the contract version (2) and `elevated` |
-| `check <file\|folder\|list>... [--expect <hash>] [--algo sha512\|sha1\|md5]... [--private] [--limit 50]` | The window's checks: hashes against a value given or a checksum file beside it, a minisign signature, Windows' code signature, where the file came from; a folder or a checksum list checks every file the list names |
-| `cert <file> [--key <file>] [--limit 20]` | A certificate file in facts: names, validity, key, usages, fingerprints, each chain as Windows builds it offline, and whether a private key belongs to it |
-| `sums <folder>` | Writes a new `SHA256SUMS` for a folder, as the window's Create does; never replaces a file |
-| `keys` | The minisign keys VibeVerify trusts: its own and the ones you added in the window |
+| `check <file\|folder\|list>... [--expect <hash>] [--algo sha512\|sha1\|md5]... [--private] [--limit 50] [--download-online]` | The window's checks: hashes against a value given or a checksum file beside it, a minisign signature, Windows' code signature, where the file came from; a folder or a checksum list checks every file the list names |
+| `cert <file> [--key <file>] [--limit 20] [--password-stdin] [--online]` | A certificate file in facts: names, validity, key, usages, fingerprints, each chain as Windows builds it (offline unless `--online`, the window's Look online), and whether a private key belongs to it |
+| `sums <folder> [--replace] [--download-online]` | Writes `SHA256SUMS` for a folder, as the window's Create does; replaces an existing one only with `--replace` |
+| `keys [add <name> --key <RW...>\|--stdin] [remove <key id>]` | The minisign keys VibeVerify trusts: its own and the ones you added; `add` and `remove` change that list as the window's Keys… does |
 | `start check\|sums ...`, `status <id>`, `stop <id>`, `runs` | The same in the background for big folders (at most 4 at once), its answer so far, ending it early, and the list |
 
 A verdict is an answer, not an error: `ok` is true and `verdict.code` keeps `VibeVerify.exe
@@ -114,22 +114,26 @@ A real run, trimmed where it says `...`:
 }
 ```
 
-It judges signatures only with VibeVerify's built-in key and the keys you added in the window: no
-option takes a key, a certificate or a password, and a key file beside a download is never used. A
-PFX is opened with an empty password only; one that needs a password is refused (`needs_window`).
-Where a file came from (its download mark) is given as scheme and host only, the rest of the
-address with `--private` (never the query, where a pre-signed link's token sits). It never takes a
-`\\server\share` path, not even on a server with a drive letter mapped to it (use the drive
-letter), never follows a path in a checksum list out of the list's folder, never reads a symbolic
-link or junction (a target, a listed file, a checksum or signature file beside a download, a
-certificate or key file: each is refused first) and never reads a cloud file that is not on this PC
-(that would download it), never opens a window or
-Explorer, never asks for administrator rights, never changes the window's settings or keys, and
-sends nothing over the network itself: Look online stays in the window, certificate chains are
-built fully offline, and Windows' code-signature check takes revocation lists and missing
-certificates from its cache only; Windows' own automatic root-certificate update is not switched off
-for that check and may contact Windows Update (help says so).
-`VibeVerify.exe` itself is unchanged, its `--check` included.
+It judges signatures only with VibeVerify's built-in key and the keys you trust (added in the
+window or with `keys add`): a key file beside a download or inside a list is never used.
+`keys add` takes the publisher's key only from `--key` or standard input and names the key id it
+now trusts; it saves the list in the window's settings the window's way (read afresh, one change,
+written whole), and never writes over a settings file it cannot read. A PFX that needs a password
+opens with `--password-stdin`, the password read from standard input (never an argument, never
+shown or kept); without it, `needs_password`. Where a file came from (its download mark) is given
+as scheme and host only, the rest of the address with `--private` (never the query, where a
+pre-signed link's token sits). It never takes a `\\server\share` path, not even on a server with a
+drive letter mapped to it (use the drive letter), never follows a path in a checksum list out of the
+list's folder, never reads a symbolic link or junction (a target, a listed file, a checksum or
+signature file beside a download, a certificate or key file: each is refused first), reads a cloud
+file that is not on this PC only with `--download-online` (Windows then downloads it), never opens
+a window or Explorer, never asks for administrator rights, and sends nothing over the network
+itself: certificate chains are built fully offline unless `--online` (then Windows may fetch from
+the addresses the certificate itself names, as the window's Look online), and Windows'
+code-signature check takes revocation lists and missing certificates from its cache only; Windows'
+own automatic root-certificate update is not switched off for that check and may contact Windows
+Update (help says so). With VibeVerify's own folders on a server, `check` and `keys` run with the
+built-in key alone and say so. `VibeVerify.exe` itself is unchanged, its `--check` included.
 
 ## Download
 
