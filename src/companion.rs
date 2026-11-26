@@ -637,8 +637,9 @@ pub fn run(args: Vec<OsString>, services: impl FnOnce() -> Services) -> i32 {
 pub fn execute(args: &[OsString], svc: &Services) -> (String, i32) {
     let cwd = svc.cwd.clone();
     // The own folders off this PC (a profile kept on a server) are never opened: an output inside
-    // one refused by its text, and every command that reads them (check and keys: the trusted
-    // keys; the runs) refused (`profile_off_pc`). cert and sums never touch them and still run.
+    // one refused by its text; check and keys run with the built-in key alone (`trusted`); a
+    // change of the trusted keys and the runs are refused (`profile_off_pc`, `needs_own`). cert
+    // and sums never touch them and run as always.
     let off = off_pc(svc);
     if let Some(refused) = off_pc_refusal(args, svc, &cwd, svc.elevated, &off, &dos_target) {
         return refused;
@@ -3181,8 +3182,14 @@ fn cert_read(file: &OsStr, key: Option<&OsStr>, ask: CertAsk, call: &Call, svc: 
     // logs and shell history see that), then the file.
     let password = if ask.password { Some(password_from_stdin(svc)?) } else { None };
     let (_, bytes) = cert_bytes(file, "file", svc)?;
-    // As the window: the password given (its field), else the empty one.
-    let mut ins = cert::inspect(&bytes, password.as_deref().map(String::as_str));
+    // As the window: the empty password first; the one given only when that leaves the PFX locked
+    // (a PFX with no password opens either way: VERIFYP-N-1).
+    let mut ins = cert::inspect(&bytes, None);
+    if ins.pfx == Pfx::Locked
+        && let Some(pw) = password.as_deref()
+    {
+        ins = cert::inspect(&bytes, Some(pw.as_str()));
+    }
     drop(bytes);
     drop(password);
     let name = said_name(file);
