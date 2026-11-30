@@ -44,7 +44,7 @@
 // Core's `Failure` is the error of every step here (some 180 bytes), handed straight up to core.
 #![allow(clippy::result_large_err)]
 
-use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Kind, Opt, Outcome, Type, Usage};
+use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Kind, Opt, Outcome, PROFILE_OFF_PC, Type, Usage};
 use crate::cli_guard::{self as guard, Checked, Places, Protected};
 use crate::cli_runs::{self, RunState};
 use crate::expected::{self, Expected, Pasted};
@@ -271,7 +271,7 @@ const SUMS: Cmd = Cmd {
         Opt::flag("--download-online", DOWNLOAD_ONLINE),
     ],
     examples: &["sums D:\\Archive\\2025", "sums D:\\Photos\\Trip --out D:\\Temp\\sums.json", "sums D:\\Archive\\2025 --replace"],
-    result: "summary, file (the SHA256SUMS written), folder, files, bytes, temp_skipped (files left out because they are named like a temporary file a killed sums can leave: ~ and 12 hex digits .tmp), replaced (true: an existing SHA256SUMS was replaced, --replace). Nothing is written when any file could not be listed or read (state skipped or unreadable, the paths in error.items; a file link, or an online-only file without --download-online, is skipped), a file changed while it was hashed (changed, state changed_while_reading) or after it was hashed (changed, state changed_since), the folder holds a checksum list (has_list, list_unreadable; SHA256SUMS itself only without --replace) or more than 200 000 files (too_many), or something took the name meanwhile (appeared).",
+    result: "summary, file (the SHA256SUMS written), folder, files, bytes, temp_skipped (files left out because they are named like a temporary file a killed sums can leave: ~ and 12 hex digits .tmp), replaced (true: an existing SHA256SUMS was replaced, --replace). Nothing is written when any file could not be listed or read (state skipped or unreadable, the paths in error.items; a file link, or an online-only file without --download-online, is skipped), a file changed while it was hashed (changed, state changed_while_reading) or after it was hashed (changed, state changed_since), the folder holds a checksum list (has_list, list_unreadable; SHA256SUMS itself only without --replace) or more than 200 000 files (too_many), or something took the name meanwhile (appeared). A folder inside VibeVerify's own folders kept on a server (a drive letter mapped to their share) is refused by its text (own_folder) before anything opens it.",
     notes: &["SHA256SUMS goes in place only at the end, under a temporary name first (~ and 12 hex digits .tmp in that folder) and then moved without replacing anything (with --replace: replacing only the SHA256SUMS seen at the start); a run killed in that moment can leave that temporary file behind (a later sums leaves such files out of its list, temp_skipped). Links and junctions are not gone into or read, and a folder with one is refused (skipped), as are online-only cloud folders (and online-only files, unless --download-online). A background sums is judged as a foreground one before it starts (a list already there: has_list; SHA256SUMS there without --replace: exists)."],
     startable: true,
     ends: true,
@@ -363,7 +363,9 @@ pub static APP: core::App = core::App {
     version: crate::VERSION,
     purpose: "Is this download the file you meant to get? Hashes, checksum lists, minisign signatures and Windows' code signature, checked offline, and certificate files read in plain facts. It does not judge whether a file is safe to run, scans for no malware, looks nothing up online unless asked (cert --online), and trusts a publisher's key only when told to (keys add).",
     internal: INTERNAL,
-    servers: "(VibeVerify takes no \\\\server\\share path at all, only drive letters, mapped network drives included)",
+    // No \\server\share path at all (only drive letters, mapped network drives included): core's
+    // help says so plainly, and `Places for Services` knows no server (`core::check_no_shares`).
+    servers: "",
     commands: &[CHECK, CERT, SUMS, KEYS, START, STATUS, STOP, RUNS, core::HELP, core::VERSION, DETACHED],
     states: STATES,
     // Files are read as input: prefs.json, a run file named by its path, certificate and key files.
@@ -447,6 +449,10 @@ pub struct Services {
     /// A certificate's chain as Windows builds it (`cert::Chainer::chain`); online only with
     /// `cert --online`. The tests' never goes online.
     pub chain: ChainFn,
+    /// This logon session's drive table (`cli_guard::dos_target`), for judging a path against
+    /// VibeVerify's own folders off this PC by its text (a mapped letter onto their share). The
+    /// tests hand in a fake.
+    pub drive_table: fn(u16) -> Option<Vec<u16>>,
 }
 
 /// Reads standard input up to a cap (`Services::stdin`).
@@ -483,6 +489,7 @@ impl Services {
             online: AtomicBool::new(false),
             stdin: Box::new(read_stdin),
             chain: Box::new(|ch, der, online| ch.chain(der, online)),
+            drive_table: guard::dos_target,
         }
     }
 
@@ -500,7 +507,7 @@ impl Services {
 }
 
 /// The app's own folders, as the window has them, named without Windows opening them
-/// (`host::paths_unverified`; judged by `on_this_pc` before anything opens them), or a dev home's
+/// (`host::paths_unverified`; judged by `cli_guard::on_this_pc` before anything opens them), or a dev home's
 /// in a dev-hooks build with VIBEVERIFY_DEV_HOME set, as the window's `main` takes it.
 pub fn folders() -> crate::host::Paths {
     #[allow(unused_mut)]
@@ -618,7 +625,7 @@ pub fn run(args: Vec<OsString>, services: impl FnOnce() -> Services) -> i32 {
     let services = || {
         let s = services();
         // The hooks write into the runs folder: only one on this PC is handed to them.
-        if on_this_pc(&s.paths.local_data) {
+        if guard::on_this_pc(&s.paths.local_data) {
             let _ = RUNS_DIR.set(s.runs());
         }
         s
@@ -640,11 +647,11 @@ pub fn execute(args: &[OsString], svc: &Services) -> (String, i32) {
     // one refused by its text; check and keys run with the built-in key alone (`trusted`); a
     // change of the trusted keys and the runs are refused (`profile_off_pc`, `needs_own`). cert
     // and sums never touch them and run as always.
-    let off = off_pc(svc);
-    if let Some(refused) = off_pc_refusal(args, svc, &cwd, svc.elevated, &off, &dos_target) {
+    let (protected, off) = guard::protected_on_pc(&own(svc), svc.protect_system);
+    let world = core::World { places: svc, probe: &*svc.probe, write: &guard::write_output, protected, elevated: svc.elevated, cwd: cwd.clone() };
+    if let Some(refused) = core::off_pc_refusal_with(&APP, args, &world, &off, &svc.drive_table) {
         return refused;
     }
-    let world = core::World { places: svc, probe: &*svc.probe, write: &guard::write_output, protected: protected(svc), elevated: svc.elevated, cwd: cwd.clone() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (pe.rs). Never shipped.
         #[cfg(feature = "dev-hooks")]
@@ -908,21 +915,22 @@ impl Places for Services {
     }
 }
 
+/// VibeVerify's own folders, as the exe names them (unverified: nothing opened yet).
+fn own(svc: &Services) -> Vec<PathBuf> {
+    vec![svc.paths.config.clone(), svc.paths.local_data.clone()]
+}
+
 /// The folders nothing is written into: VibeVerify's own that are on this PC, and when elevated
-/// the system's. (`Protected` opens what it holds: an own folder off this PC is never handed to it,
-/// `off_pc`.)
+/// the system's (`cli_guard::protected_on_pc`: `Protected` opens what it holds, so an own folder
+/// off this PC is never handed to it, `off_pc`).
 fn protected(svc: &Services) -> Protected {
-    let mut own = vec![svc.paths.config.clone(), svc.paths.local_data.clone()];
-    own.retain(|p| on_this_pc(p));
-    Protected::new(own, svc.protect_system)
+    guard::protected_on_pc(&own(svc), svc.protect_system).0
 }
 
 /// VibeVerify's own folders that are not on this PC: never opened, an output inside one refused
-/// by its text (`off_pc_refusal`).
+/// by its text (`cli_core::off_pc_refusal`).
 fn off_pc(svc: &Services) -> Vec<PathBuf> {
-    let mut own = vec![svc.paths.config.clone(), svc.paths.local_data.clone()];
-    own.retain(|p| !on_this_pc(p));
-    own
+    guard::split_on_pc(&own(svc)).1
 }
 
 // ---------- a profile kept off this PC (the known folders fetched unverified) ----------
@@ -930,138 +938,13 @@ fn off_pc(svc: &Services) -> Vec<PathBuf> {
 // The exe names the app's folders without Windows checking that they are there
 // (`host::paths_unverified`): that check opens the folder, so AppData redirected to a share (HKCU
 // `User Shell Folders`, no administrator needed) would be contacted with the person's sign-in
-// before any rule here saw its text. The text is judged here instead (`on_this_pc`).
-
-/// The state of a command refused because VibeVerify's own folders are not on this PC.
-pub const PROFILE_OFF_PC: &str = "profile_off_pc";
-
-/// No server known and none connected: an own folder on a share is never taken as known here.
-struct NoServers;
-
-impl guard::Places for NoServers {
-    fn remembered(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn connected(&self) -> Vec<String> {
-        Vec::new()
-    }
-}
-
-/// Whether one of the app's own folders is on this PC, told from its text and Windows' own tables
-/// (nothing on a server is opened): it passes the path rule with no server known, and the guard's
-/// walk judges every step local (a junction by its target). A drive letter mapped to a share, a
-/// junction onto a share, a symbolic link, an odd name, a placeholder or Windows' own error count
-/// as not on this PC; a folder that is not there yet counts as on it (its text is local).
-pub fn on_this_pc(p: &std::path::Path) -> bool {
-    let Ok(c) = guard::check_path(p, std::path::Path::new(""), &NoServers) else { return false };
-    matches!(guard::walk(&c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }), Ok(_) | Err(guard::WalkRefusal::Missing { .. }))
-}
+// before any rule here saw its text. The text is judged instead, by the shared guard
+// (`cli_guard::on_this_pc`, `protected_on_pc`) and core (`off_pc_refusal`: an output inside an own
+// folder off this PC refused by its text alone, in core's order and under core's command name).
 
 /// The refusal of a command that needs VibeVerify's own folders when they are not on this PC.
 fn profile_off_pc() -> core::Failure {
     core::Failure::refused("VibeVerify's own folders are on another computer (this user's profile is kept on a server), so they were not opened and nothing was done.", PROFILE_OFF_PC)
-}
-
-/// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: this logon
-/// session's table, read locally; nothing is opened or contacted): its first target, as units.
-fn dos_target(letter: u16) -> Option<Vec<u16>> {
-    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
-    let name = [letter, u16::from(b':'), 0];
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: a NUL-ended device name and a buffer of the length given.
-    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 {
-        return None;
-    }
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(n);
-    buf.truncate(end);
-    Some(buf)
-}
-
-/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
-/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
-/// letter that `table` maps to a share written as that share (the redirector's `\;Z:…\srv\share`,
-/// `\??\UNC\srv\share` for a `subst` onto one) and a `subst` onto a local path followed (at most
-/// four times), then lower case with no trailing separator.
-fn share_key(p: &std::path::Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
-    use std::os::windows::ffi::OsStrExt;
-    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
-    let mut v: Vec<u16> = guard::verbatim(p, std::path::Path::new("")).as_os_str().encode_wide().collect();
-    for _ in 0..4 {
-        if starts(&v, r"\\?\UNC\") {
-            v = [w(r"\\"), v[8..].to_vec()].concat();
-        } else if starts(&v, r"\\?\") {
-            v = v[4..].to_vec();
-        }
-        let letter = v.len() >= 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
-        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
-        let rest = v[2..].to_vec();
-        if starts(&target, r"\??\UNC\") {
-            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
-            break;
-        }
-        if starts(&target, r"\??\") {
-            v = [target[4..].to_vec(), rest].concat();
-            continue;
-        }
-        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
-        let t = String::from_utf16_lossy(&target);
-        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
-            v = [w(r"\\"), w(&t[at..]), rest].concat();
-        }
-        break;
-    }
-    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
-}
-
-/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
-fn inside_by_share(path: &std::path::Path, folders: &[std::path::PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
-    let k = share_key(path, table);
-    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
-}
-
-/// The output files a line names, as core checks them: `--out`, then the command's own output
-/// options and positionals, each with the endings it takes.
-fn output_texts<'a>(p: &'a core::Parsed) -> Vec<(&'static str, &'static [&'static str], &'a std::ffi::OsStr)> {
-    let mut v: Vec<(&'static str, &'static [&'static str], &'a std::ffi::OsStr)> = Vec::new();
-    // The command's options and its starter's, one list (no `.chain(` here: pe.rs counts the one
-    // certificate chain this module builds by that token).
-    let mut opts: Vec<&core::Opt> = p.command.options.iter().collect();
-    opts.extend(p.via.map_or(&[][..], |w| w.options));
-    if p.via.is_none() && !p.command.hidden && !opts.iter().any(|o| o.name == "--out")
-        && let Some(t) = p.text("--out")
-    {
-        v.push(("--out", &[".json"], t));
-    }
-    for o in opts {
-        if let core::Type::File(allowed) = o.ty
-            && let Some(t) = p.text(o.name)
-        {
-            v.push((o.name, allowed, t));
-        }
-    }
-    for (a, t) in p.command.args.iter().zip(&p.args) {
-        if let core::Type::File(allowed) = a.ty {
-            v.push((a.name, allowed, t.as_os_str()));
-        }
-    }
-    v
-}
-
-/// The refusal of an output file inside an own folder that is not on this PC (`off_pc`), by its
-/// text alone (`inside_by_share`: case-blind, whole parts, a mapped drive letter through its share
-/// from the drive table), in core's shape (`own_folder`), before core runs the line: nothing is
-/// opened there and nothing is written, so the window's files can never be replaced through a
-/// share's spelling. None: core judges the line as always.
-fn off_pc_refusal(args: &[std::ffi::OsString], places: &dyn guard::Places, cwd: &std::path::Path, elevated: Option<bool>, off_pc: &[std::path::PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<(String, i32)> {
-    if off_pc.is_empty() {
-        return None;
-    }
-    let p = core::parse(&APP, args).ok()?;
-    let (option, allowed, v) = output_texts(&p).into_iter().find(|(_, _, v)| guard::check_path(std::path::Path::new(v), cwd, places).is_ok_and(|c| inside_by_share(c.as_path(), off_pc, table)))?;
-    let f = core::file_refusal(&APP, option, allowed, std::path::Path::new(v), guard::Refusal::OwnFolder);
-    Some((core::render::<()>(&APP, elevated, Some(p.name()), None, Some(&f)), 1))
 }
 
 /// The path rule on a value as given (text only: nothing is opened). The one way to a `Checked`.
@@ -1173,7 +1056,7 @@ fn trusted(svc: &Services) -> Trusted {
     let vibeware = Key::vibeware();
     // VibeVerify's own folder off this PC (a profile kept on a server) is never opened: the
     // built-in key alone, said (LOOSEN row 4).
-    if !on_this_pc(&svc.paths.config) {
+    if !guard::on_this_pc(&svc.paths.config) {
         return Trusted { prefs: crate::Prefs::default(), keys: vec![vibeware], unreadable: true };
     }
     let path = svc.paths.config.join("prefs.json");
@@ -1428,6 +1311,17 @@ fn not_plain(p: &Path, svc: &Services) -> Result<(), Failure> {
 /// keeps working); a symbolic link, a junction anywhere else and an online-only folder are refused.
 const RULES: guard::WalkRules = guard::WalkRules { junctions: true, placeholder_folders: false };
 
+/// A folder the companion walked from its drive (`guard::walk`, the only walk it makes: it takes
+/// no share path) walked again by the same rules and proved to reach the same steps
+/// (`Walked::same_as`), else `Changed`: `Walked::rewalk`'s drive half. Not the guard's own
+/// `rewalk`, whose share half (`walk_share`) would link the session's connection table
+/// (NetUseEnum, netapi32.dll) into an exe that pe.rs pins free of it.
+fn rewalk(w: &guard::Walked) -> Result<guard::Walked, guard::WalkRefusal> {
+    let c = guard::check_path(w.as_path(), Path::new(""), &guard::NoServers).map_err(|_| guard::WalkRefusal::Changed)?;
+    let again = guard::walk(&c, RULES)?;
+    if w.same_as(&again) { Ok(again) } else { Err(guard::WalkRefusal::Changed) }
+}
+
 /// The most read of a file in one part while it is hashed: per part the folder is walked again,
 /// the file opened through it, read and closed (the reader's-handles rule: no handle on the
 /// person's folders for longer than one part). Measured 2026-11-24 on a 2 GB file (debug builds,
@@ -1439,7 +1333,10 @@ const PART: usize = 8 << 20;
 /// FILE_ATTRIBUTE_DIRECTORY.
 const DIRECTORY: u32 = 0x10;
 
-/// What the guard found at a file's place (`judge`).
+/// What the guard found at a file's place (`judge`). A `File` is far larger than the rest since
+/// the guard's walk grew (a share root's place in `Walked`); a `Judged` lives for one look and is
+/// moved a handful of times, so it is not boxed.
+#[allow(clippy::large_enum_variant)]
 enum Judged {
     /// Nothing there, nor at some folder on the way.
     Absent,
@@ -1490,7 +1387,7 @@ impl Seen {
         let Place::Walked(m) = &self.place else { return Ok(None) };
         let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
         if w.folder().is_none() {
-            *w = w.rewalk().map_err(|r| match walk_word(r) {
+            *w = rewalk(&w).map_err(|r| match walk_word(r) {
                 "not_found" => "changed",
                 word => word,
             })?;
@@ -3599,6 +3496,12 @@ fn sums(a: &SumsArgs, svc: &Services, cancel: &AtomicBool, progress: &mut dyn Fn
 fn sums_precheck(folder: &OsStr, replace: bool, svc: &Services) -> Result<(Checked, Checked, Option<[u8; 16]>), Failure> {
     let given = Path::new(folder);
     let dir = rule(folder, "folder", svc)?;
+    // SHA256SUMS goes INTO this folder: one of VibeVerify's own folders off this PC (a profile on
+    // a server, reached through a letter mapped to its share) is refused by its text alone, before
+    // anything opens it. Core judges only output FILES (`off_pc_refusal`); this is a folder.
+    if guard::inside_by_share_with(dir.as_path(), &off_pc(svc), &svc.drive_table) {
+        return Err(Failure::refused("The folder path is inside VibeVerify's own folders, so no SHA256SUMS was written.", guard::Refusal::OwnFolder.word()).with_path(given));
+    }
     if look(&dir, folder, "folder", svc)? != guard::Probe::Folder {
         return Err(Failure::refused("The folder path is a file, not a folder.", "not_a_folder").with_path(given));
     }

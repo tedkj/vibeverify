@@ -133,7 +133,7 @@ the addresses the certificate itself names, as the window's Look online), and Wi
 code-signature check takes revocation lists and missing certificates from its cache only; Windows'
 own automatic root-certificate update is not switched off for that check and may contact Windows
 Update (help says so). With VibeVerify's own folders on a server, `check` and `keys` run with the
-built-in key alone and say so. `VibeVerify.exe` itself is unchanged, its `--check` included.
+built-in key alone and say so, and `sums` never writes into those folders (`own_folder`). `VibeVerify.exe` itself is unchanged, its `--check` included.
 
 ## Download
 
