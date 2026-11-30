@@ -824,9 +824,11 @@ pub struct App {
     copy: Box<dyn Fn(&str) -> bool>,
     paste: Box<dyn Fn() -> Option<String>>,
     reveal: Reveal,
-    /// Changes to the prefs, applied in order onto the newest ones on disk by a thread of their
-    /// own (reading prefs.json is the disk too: never on the window's thread).
-    prefs_tx: Sender<PrefsChange>,
+    /// Wakes the thread that applies the prefs changes queued on the store, in order, onto the
+    /// newest ones on disk (reading prefs.json is the disk too: never on the window's thread).
+    prefs_tx: Sender<()>,
+    /// Changes queued on the store whose wake the prefs thread has not handled yet (written, or
+    /// found unwritable, by its flush).
     prefs_pending: Arc<std::sync::atomic::AtomicUsize>,
     open_url: Box<dyn Fn(&str)>,
     inspect: Fetcher<bool, Local>,
@@ -841,45 +843,89 @@ pub struct App {
 
 type PrefsChange = prefs::Change<Prefs>;
 
-/// The thread that saves prefs changes, in order: the store keeps each until it is written, and
-/// puts every unwritten one onto the file as read right before the write (another VibeVerify's
-/// changes included), onto this window's own when the file is garbled or missing, and writes
-/// nothing while the file cannot be read. Started blind (prefs.json there but unreadable): the
-/// file is tried again every 2 s and at every change, and once it reads, the window is handed
-/// what it holds with this window's changes on it, and how many of them that counts (R2-VER-4:
-/// a change made after that is put on again by the window). A garbled file kept aside and
-/// replaced is told then (C44, R2-TRACE-3).
-fn prefs_writer(store: prefs::Store<Prefs>, pending: Arc<std::sync::atomic::AtomicUsize>, tell: impl Fn(Msg) + Send + 'static) -> Sender<PrefsChange> {
-    let (tx, rx) = channel::<PrefsChange>();
+/// How long the window waits at exit for its prefs writer, and then for the last write.
+const PREFS_FINISH: Duration = Duration::from_secs(2);
+
+/// The thread that saves prefs changes, in order: `remember` numbers each change and queues it on
+/// the store (`Store::queue`: no disk), on the window's thread, in that order, then wakes this
+/// thread once per change. It takes every wake already waiting and writes ONCE for the burst
+/// (`Store::flush`: every queued change put onto the file as read right before the write,
+/// another VibeVerify's changes included, in order; onto this window's own when the file is
+/// garbled or missing; nothing while the file cannot be read). Started blind (prefs.json there
+/// but unreadable): the file is tried again every 2 s and at every wake, and once it reads, the
+/// window is handed what it holds with this window's changes on it, and exactly how many of them
+/// that counts (`Store::sight_counted`, counted from this thread's start; R2-VER-4: a change made
+/// after that is put on again by the window). A garbled file kept aside and replaced is told
+/// then (C44, R2-TRACE-3). Once the store is stopped (`finish_prefs_of` gave up) it writes
+/// nothing more and ends.
+fn prefs_writer(store: prefs::Store<Prefs>, pending: Arc<std::sync::atomic::AtomicUsize>, tell: impl Fn(Msg) + Send + 'static) -> Sender<()> {
+    let (tx, rx) = channel::<()>();
+    // The window numbers its changes from 1 from here on (any pushed before are not its own).
+    let before = store.pushed();
     std::thread::spawn(move || {
-        let mut consumed = 0u64;
         loop {
-            let next = if store.blind() {
+            let woke = if store.blind() {
                 match rx.recv_timeout(Duration::from_secs(2)) {
-                    Ok(f) => Some(f),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                    Ok(()) => true,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
                     Err(_) => break,
                 }
             } else {
                 match rx.recv() {
-                    Ok(f) => Some(f),
+                    Ok(()) => true,
                     Err(_) => break,
                 }
             };
-            if let Some(f) = next {
-                consumed += 1;
-                store.change(f);
+            if woke {
+                let mut woken = 1;
+                while rx.try_recv().is_ok() {
+                    woken += 1;
+                }
+                store.flush();
                 if store.take_garbled() {
                     tell(Msg::PrefsGarbled);
                 }
-                pending.fetch_sub(1, Ordering::SeqCst);
+                pending.fetch_sub(woken, Ordering::SeqCst);
             }
-            if let Some(prefs) = store.sight() {
-                tell(Msg::PrefsRead { prefs, upto: consumed });
+            if let Some((prefs, n)) = store.sight_counted() {
+                tell(Msg::PrefsRead { prefs, upto: n - before });
+            }
+            if store.stopped() {
+                break;
             }
         }
     });
     tx
+}
+
+/// At exit (and in tests): let the prefs writer take every change waiting (at most `limit`), then
+/// write what is unwritten onto the file as it is now, on a thread of its own, waited for at most
+/// `limit` too: a prefs file on a share that stopped answering never holds the window's thread
+/// for good (VibePing PING-8, review X15CON-4). A file that still cannot be read gets nothing (the
+/// change is lost, the other instance's prefs are not). When either wait gives up, the store is
+/// stopped (`Store::stop`): after this returns, the only write that can still land is one already
+/// inside `write_atomic` at that moment (whole or not at all; the folder made if missing, so a
+/// caller that removes the folder waits for it first with `Store::settle`). Every later flush
+/// writes nothing; the changes not written are lost, unsaid, as they would be when the process
+/// ends.
+fn finish_prefs_of(store: &prefs::Store<Prefs>, pending: &std::sync::atomic::AtomicUsize, limit: Duration) {
+    let start = Instant::now();
+    while pending.load(Ordering::SeqCst) > 0 && start.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if pending.load(Ordering::SeqCst) > 0 {
+        store.stop();
+        return;
+    }
+    let s = store.clone();
+    let (tx, rx) = channel::<()>();
+    std::thread::spawn(move || {
+        s.flush();
+        let _ = tx.send(());
+    });
+    if rx.recv_timeout(limit).is_err() {
+        store.stop();
+    }
 }
 
 pub fn plural(n: usize, one: &str, many: &str) -> String {
@@ -3066,7 +3112,9 @@ impl App {
     }
 
     /// A change to the prefs: at once in this window, and saved onto the newest ones on disk
-    /// (another VibeVerify's too) by the prefs thread.
+    /// (another VibeVerify's too) by the prefs thread. Numbered and queued here, on the window's
+    /// thread, one right after the other: the store's count (`Store::sight_counted`) is this
+    /// number, so the window puts on again exactly the changes the file it is handed lacks.
     fn remember(&self, f: impl Fn(&mut Prefs) + Send + Sync + 'static) {
         let f: PrefsChange = Arc::new(f);
         {
@@ -3078,36 +3126,18 @@ impl App {
                 v.push((n, f.clone()));
             }
         }
+        // Queued on the store (no disk here) before its wake; the prefs thread writes a burst once.
+        self.store.queue(f);
         self.prefs_pending.fetch_add(1, Ordering::SeqCst);
-        if self.prefs_tx.send(f).is_err() {
+        if self.prefs_tx.send(()).is_err() {
             self.prefs_pending.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
-    /// At exit (and in tests): let the prefs thread hand its last change to the store (at most
-    /// two seconds), then write what is unwritten onto the file as it is now. A file that still
-    /// cannot be read gets nothing (the change is lost, the other instance's prefs are not).
-    ///
-    /// The last write runs on a thread of its own, waited for at most two seconds: a prefs file
-    /// on a share that stopped answering never holds the window's thread for good (VibePing
-    /// PING-8, review X15CON-4). A prefs thread still busy after its two seconds is not waited
-    /// for: at exit the process ends it, and the changes it had not written are lost, unsaid.
+    /// At exit (and in tests): the prefs writer's last changes onto the file, two seconds at most
+    /// for each wait; when one gives up nothing more is written (`finish_prefs_of`).
     pub fn finish_prefs(&self) {
-        let start = Instant::now();
-        let limit = Duration::from_secs(2);
-        while self.prefs_pending.load(Ordering::SeqCst) > 0 && start.elapsed() < limit {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        if self.prefs_pending.load(Ordering::SeqCst) > 0 {
-            return;
-        }
-        let store = self.store.clone();
-        let (tx, rx) = channel::<()>();
-        std::thread::spawn(move || {
-            store.flush();
-            let _ = tx.send(());
-        });
-        let _ = rx.recv_timeout(limit);
+        finish_prefs_of(&self.store, &self.prefs_pending, PREFS_FINISH);
     }
 
     // ---------- for the tests ----------

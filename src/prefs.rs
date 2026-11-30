@@ -12,7 +12,7 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// One change of this window's to the prefs (set a field, add a key), applied onto the newest
@@ -38,6 +38,15 @@ pub struct Store<T> {
     aside: Arc<AtomicBool>,
     /// A garbled file was kept aside and replaced that nobody has told the user about yet.
     garbled_new: Arc<AtomicBool>,
+    /// How many changes were ever pushed onto `changes` (`change`, `queue`), counted under its
+    /// lock: written ones are in the file, the rest still in `changes`, so `sight_counted` can say
+    /// exactly how many of them the prefs it hands back hold.
+    pushed: Arc<AtomicU64>,
+    /// Stopped (`stop`): nothing more is written but a write already inside `write_atomic`; set
+    /// at exit when the window stops waiting for its writer.
+    stopped: Arc<AtomicBool>,
+    /// How many writes landed (the prefs writer writes once per burst of changes).
+    written: Arc<AtomicUsize>,
 }
 
 impl<T> Clone for Store<T> {
@@ -52,6 +61,9 @@ impl<T> Clone for Store<T> {
             noted: self.noted.clone(),
             aside: self.aside.clone(),
             garbled_new: self.garbled_new.clone(),
+            pushed: self.pushed.clone(),
+            stopped: self.stopped.clone(),
+            written: self.written.clone(),
         }
     }
 }
@@ -122,6 +134,9 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
             noted: Default::default(),
             aside: Default::default(),
             garbled_new: Default::default(),
+            pushed: Default::default(),
+            stopped: Default::default(),
+            written: Default::default(),
         }
     }
 
@@ -157,6 +172,15 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     /// unwritten changes on top), and the store is no longer blind. None while it still cannot be
     /// read, and when it was never blind. Writes nothing.
     pub fn sight(&self) -> Option<T> {
+        self.sight_counted().map(|(v, _)| v)
+    }
+
+    /// `sight`, and how many changes ever pushed (`pushed`) the prefs it hands back hold: every
+    /// written one is in the file it read (it holds the store's write, so no write lands
+    /// between), every unwritten one is put on, and the count is taken under the changes' lock
+    /// while they are put on. The prefs writer tells the window that number, and the window puts
+    /// on again exactly its own changes numbered above it (R2-VER-4): none twice, none skipped.
+    pub fn sight_counted(&self) -> Option<(T, u64)> {
         if !self.blind() {
             return None;
         }
@@ -173,11 +197,20 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
             }
             None => lock(&self.own).clone(),
         };
-        for f in lock(&self.changes).iter() {
+        let changes = lock(&self.changes);
+        let n = self.pushed.load(Ordering::SeqCst);
+        for f in changes.iter() {
             f(&mut v);
         }
+        drop(changes);
         self.blind.store(false, Ordering::SeqCst);
-        Some(v)
+        Some((v, n))
+    }
+
+    /// How many changes were ever pushed (`change`, `queue`), read under the changes' lock.
+    pub fn pushed(&self) -> u64 {
+        let _c = lock(&self.changes);
+        self.pushed.load(Ordering::SeqCst)
     }
 
     /// `load` found the file garbled (the window tells the user).
@@ -194,8 +227,59 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     /// One change of this window's: kept until it is in the file, and written now (`flush`). Call
     /// it off the UI thread (it reads the file).
     pub fn change(&self, f: Change<T>) {
-        lock(&self.changes).push(f);
+        self.queue(f);
         self.flush();
+    }
+
+    /// One change of this window's, kept until it is in the file but not written now: the next
+    /// `flush` writes it with every other change waiting, in order (one write for a burst, the
+    /// last value of each setting winning). Counted (`pushed`) under the same lock it is pushed
+    /// under. Never touches the disk, so the window's thread may call it.
+    pub fn queue(&self, f: Change<T>) {
+        let mut changes = lock(&self.changes);
+        changes.push(f);
+        self.pushed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// From now on nothing is written: `flush` checks it after taking the store's write and again
+    /// right before writing, so only a write already inside `write_atomic` can still land (whole
+    /// or not at all; `settle` waits for it). Changes still waiting are lost, as they are when the
+    /// process ends.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether `stop` was called.
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// How many writes have landed (`write_file`).
+    pub fn writes(&self) -> usize {
+        self.written.load(Ordering::SeqCst)
+    }
+
+    /// The one way this store writes its file (`write_atomic`), a landed write counted here,
+    /// where it happens, so every route that writes counts.
+    fn write_file(&self, body: &[u8]) -> std::io::Result<()> {
+        write_atomic(&self.path, body)?;
+        self.written.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Waits until no write of this store is under way (takes the store's write and lets it go
+    /// at once), at most `limit`: the test rig calls it after `finish_prefs` before its folder
+    /// goes, so a write that was already inside `write_atomic` at a give-up has landed first.
+    /// True when no write was under way by then.
+    pub fn settle(&self, limit: std::time::Duration) -> bool {
+        let until = std::time::Instant::now() + limit;
+        loop {
+            match self.write.try_lock() {
+                Ok(_) | Err(std::sync::TryLockError::Poisoned(_)) => return true,
+                Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(std::sync::TryLockError::WouldBlock) => return false,
+            }
+        }
     }
 
     /// Write the unwritten changes: read the file afresh, put every change onto it in order,
@@ -206,6 +290,10 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     /// own prefs with the changes.
     pub fn flush(&self) {
         let _w = lock(&self.write);
+        // Stopped while this waited for the write: nothing more lands.
+        if self.stopped() {
+            return;
+        }
         let n = lock(&self.changes).len();
         if n == 0 {
             return;
@@ -228,7 +316,12 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         for f in &todo {
             f(&mut v);
         }
-        let ok = serde_json::to_vec_pretty(&v).map(|b| write_atomic(&self.path, &b).is_ok()).unwrap_or(false);
+        // Stopped while the changes were read and applied: nothing lands. Only a write already
+        // inside `write_atomic` can still land after a stop (whole or not at all).
+        if self.stopped() {
+            return;
+        }
+        let ok = serde_json::to_vec_pretty(&v).map(|b| self.write_file(&b).is_ok()).unwrap_or(false);
         if ok {
             lock(&self.changes).drain(..n);
             *lock(&self.own) = v;
