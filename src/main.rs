@@ -198,9 +198,11 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let ran = ui.run();
-    app.finish_prefs(); // a change from the last moments, still on its way to disk
+    // A change from the last moments, still on its way to disk: `finish_prefs` runs the last
+    // flush itself, bounded. Nothing after it may take the store's write: with prefs.json on a
+    // share that stopped answering, the writer still holds it in its read and the exit would hang.
+    app.finish_prefs();
     APP.with(|a| *a.borrow_mut() = None);
-    prefs.flush();
     ran
 }
 

@@ -963,6 +963,10 @@ impl App {
     pub fn new(ui: &AppWindow, deps: Deps) -> Rc<App> {
         let (tx, rx) = channel();
         let prefs = deps.prefs.load();
+        // Read before the prefs thread starts: once it runs it may read the file and end the
+        // blind start before the window's state is made (R2-VER-4: the changes made until its
+        // `PrefsRead` are kept from the very start).
+        let blind = deps.prefs.blind();
         let prefs_pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let tell = {
             let (tx, wake) = (tx.clone(), deps.wake.clone());
@@ -988,7 +992,7 @@ impl App {
                 expected_seq: 0,
                 windows_pending: false,
                 prefs_sent: 0,
-                prefs_unread: deps.prefs.blind().then(Vec::new),
+                prefs_unread: blind.then(Vec::new),
                 writing: false,
                 source: Vec::new(),
                 planning: None,
