@@ -1112,22 +1112,9 @@ const KEY_STDIN_CAP: usize = 4096;
 fn change_prefs(svc: &Services, change: &mut dyn FnMut(&mut crate::Prefs) -> Result<(), Failure>) -> Result<crate::Prefs, Failure> {
     let own = guard::own_folder(&svc.paths.config, &[], true).map_err(|r| Failure::refused("VibeVerify's settings folder could not be held as its own, so the keys were not changed.", walk_word(r)).with_path(&svc.paths.config))?;
     // The lock the window's store takes for each write too (`prefs::cross_lock`): a window's save
-    // and this change never write over each other.
-    // An answer that is only the holder letting go of the lock (Windows answers "access denied"
-    // for a lock file whose name is being deleted: the guard's `Io`) is tried again briefly (10
-    // times, 20 ms apart), then answered as busy.
-    let mut tries = 0;
-    let taken = loop {
-        match own.lock("prefs.json.lock") {
-            Err(guard::AtError::Io(_)) if tries < 10 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(guard::AtError::Io(_)) => break Err(guard::AtError::Busy),
-            r => break r,
-        }
-    };
-    let _lock = taken.map_err(|e| match e {
+    // and this change never write over each other. Held by another, or just being let go by one:
+    // busy (`lock_or_busy`), never taken for a lock that cannot be had at all.
+    let _lock = own.lock_or_busy("prefs.json.lock").map_err(|e| match e {
         guard::AtError::Busy => Failure::new("busy", "VibeVerify's settings are being saved by a window or another command right now, so the keys were not changed."),
         e => Failure::new("io", "VibeVerify's settings could not be locked for the change, so the keys were not changed.").with_detail(e.word()),
     })?;
