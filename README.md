@@ -71,7 +71,7 @@ A real run, trimmed where it says `...`:
 > VibeVerify-cli.exe check ...\files\one.txt --expect ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 {
   "app": "vibeverify",
-  "version": "0.1.0-preview",
+  "version": "0.2.0-preview",
   "contract": 2,
   "elevated": false,
   "command": "check",
@@ -145,7 +145,7 @@ Windows SmartScreen may still warn before it runs. Compare the installer's SHA-2
 `SHA256SUMS.txt` on the release page (or drop it on VibeVerify, once you have it):
 
 ```powershell
-Get-FileHash .\VibeVerify_0.1.0-preview_x64-setup.exe
+Get-FileHash .\VibeVerify_0.2.0-preview_x64-setup.exe
 ```
 
 ## Building from source
