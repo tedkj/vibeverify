@@ -3153,6 +3153,13 @@ impl App {
         finish_prefs_of(&self.store, &self.prefs_pending, PREFS_FINISH);
     }
 
+    /// The real exit (`main`, once, right after `finish_prefs`): the store stopped, so nothing is
+    /// written after it, the writer's own once-a-second retry included, whatever the last save's own
+    /// lock wait did. `finish_prefs` alone (the tests call it twice) never stops.
+    pub fn stop_prefs(&self) {
+        self.store.stop();
+    }
+
     // ---------- for the tests ----------
 
     /// The list's rows as (name, status, hash).
