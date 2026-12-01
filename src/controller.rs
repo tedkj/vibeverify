@@ -864,8 +864,12 @@ fn prefs_writer(store: prefs::Store<Prefs>, pending: Arc<std::sync::atomic::Atom
     let before = store.pushed();
     std::thread::spawn(move || {
         loop {
-            let woke = if store.blind() {
-                match rx.recv_timeout(Duration::from_secs(2)) {
+            // Changes still waiting after a save that did not get the command line's lock in time
+            // (or met a file it could not read) are tried again by this thread once a second, with
+            // no other click needed; it sleeps until the next change otherwise.
+            let retry = !store.blind() && store.waiting();
+            let woke = if store.blind() || retry {
+                match rx.recv_timeout(Duration::from_secs(if retry { 1 } else { 2 })) {
                     Ok(()) => true,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
                     Err(_) => break,
@@ -886,6 +890,11 @@ fn prefs_writer(store: prefs::Store<Prefs>, pending: Arc<std::sync::atomic::Atom
                     tell(Msg::PrefsGarbled);
                 }
                 pending.fetch_sub(woken, Ordering::SeqCst);
+            } else if retry {
+                store.flush();
+                if store.take_garbled() {
+                    tell(Msg::PrefsGarbled);
+                }
             }
             if let Some((prefs, n)) = store.sight_counted() {
                 tell(Msg::PrefsRead { prefs, upto: n - before });
@@ -2543,7 +2552,7 @@ impl App {
             Ok(k) if self.st.borrow().prefs.keys(&self.vibeware).iter().any(|x| x.id == k.id) => Some(format!("A key with ID {} is already here", k.id_text())),
             Ok(k) => {
                 let saved = SavedKey { name: k.name.clone(), key: k.line.clone() };
-                self.remember(move |p| p.keys.push(saved.clone()));
+                self.remember(move |p| p.add_key(&saved));
                 ui.set_key_name("".into());
                 ui.set_key_text("".into());
                 added = Some(k.id);

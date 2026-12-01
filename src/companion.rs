@@ -291,7 +291,7 @@ const KEYS: Cmd = Cmd {
         Opt::flag("--stdin", "add: read the key from standard input instead: the RW line, or a whole minisign.pub (its untrusted comment line and the key line), at most 4 KB."),
     ],
     examples: &["keys", "keys add \"Example Publisher\" --key RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3", "keys remove E7620F1842B4E81F"],
-    result: "keys: summary, keys [ { name, key_id, builtin, usable (false: a saved key that does not read as one; it is not used) } ], keys_total, more, keys_unreadable (true: prefs.json is there but could not be read or is garbled, or VibeVerify's own folders are not on this PC, so the person's keys are not known: only the built-in key is listed). keys add and keys remove: summary (naming the key and its id), key { name, key_id } (the key now trusted, or no longer trusted), keys_total (the keys trusted now, the built-in one included). Refused: the built-in key (builtin), a key already trusted (already_trusted, the key id in detail), text that is not a minisign public key (bad_key, the window's words in detail), no key given (usage), a key id not in the list (not_found), prefs.json there but unreadable or garbled (prefs_unreadable: it is never written over), or VibeVerify's own folders not on this PC (profile_off_pc).",
+    result: "keys: summary, keys [ { name, key_id, builtin, usable (false: a saved key that does not read as one; it is not used) } ], keys_total, more, keys_unreadable (true: prefs.json is there but could not be read or is garbled, or VibeVerify's own folders are not on this PC, so the person's keys are not known: only the built-in key is listed). keys add and keys remove: summary (naming the key and its id), key { name, key_id } (the key now trusted, or no longer trusted), keys_total (the keys trusted now, the built-in one included). Refused: the built-in key (builtin), a key already trusted (already_trusted, the key id in detail), text that is not a minisign public key (bad_key, the window's words in detail), no key given (usage), a key id not in the list (not_found), prefs.json there but unreadable or garbled (prefs_unreadable: it is never written over), VibeVerify's own folders not on this PC (profile_off_pc), or a window or another command saving the settings at that moment (busy: nothing changed).",
     notes: &[
         "keys add changes the trust every later verified rests on, as the window's Keys… does: the key comes only from --key or standard input, never from a file beside a download or inside a list, and the answer names its id so the caller can see exactly what became trusted. A key taken from the same page as a download proves only that the page's publisher signed it.",
         "The list is saved in the window's prefs.json the window's way: read afresh, the one change made, written whole or not at all. A window that is open shows the change when it is opened again.",
@@ -1111,6 +1111,26 @@ const KEY_STDIN_CAP: usize = 4096;
 /// to the window. The change gets the prefs read and says what to answer (or refuses).
 fn change_prefs(svc: &Services, change: &mut dyn FnMut(&mut crate::Prefs) -> Result<(), Failure>) -> Result<crate::Prefs, Failure> {
     let own = guard::own_folder(&svc.paths.config, &[], true).map_err(|r| Failure::refused("VibeVerify's settings folder could not be held as its own, so the keys were not changed.", walk_word(r)).with_path(&svc.paths.config))?;
+    // The lock the window's store takes for each write too (`prefs::cross_lock`): a window's save
+    // and this change never write over each other.
+    // An answer that is only the holder letting go of the lock (Windows answers "access denied"
+    // for a lock file whose name is being deleted: the guard's `Io`) is tried again briefly (10
+    // times, 20 ms apart), then answered as busy.
+    let mut tries = 0;
+    let taken = loop {
+        match own.lock("prefs.json.lock") {
+            Err(guard::AtError::Io(_)) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(guard::AtError::Io(_)) => break Err(guard::AtError::Busy),
+            r => break r,
+        }
+    };
+    let _lock = taken.map_err(|e| match e {
+        guard::AtError::Busy => Failure::new("busy", "VibeVerify's settings are being saved by a window or another command right now, so the keys were not changed."),
+        e => Failure::new("io", "VibeVerify's settings could not be locked for the change, so the keys were not changed.").with_detail(e.word()),
+    })?;
     let mut prefs = match own.read_capped("prefs.json", PREFS_CAP) {
         Ok(b) => serde_json::from_slice::<crate::Prefs>(&b).map_err(|_| Failure::refused("prefs.json is garbled, so the keys were not changed (it is never written over).", "prefs_unreadable"))?,
         Err(guard::ReadRefusal::Missing) => crate::Prefs::default(),

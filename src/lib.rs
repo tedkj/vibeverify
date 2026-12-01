@@ -85,6 +85,20 @@ impl Prefs {
         v.extend(self.keys.iter().filter_map(|k| minisign::Key::parse(&k.name, &k.key).ok()).filter(|k| k.id != vibeware.id));
         v
     }
+
+    /// The window's add of a key, as it is replayed onto prefs.json as the file is when it is
+    /// written: a key with the same id already saved (the command line's `keys add` of the same
+    /// key meanwhile) is not saved a second time.
+    pub fn add_key(&mut self, saved: &SavedKey) {
+        let id = minisign::Key::parse(&saved.name, &saved.key).map(|k| k.id);
+        let there = self.keys.iter().any(|s| match (&id, minisign::Key::parse(&s.name, &s.key)) {
+            (Ok(a), Ok(b)) => *a == b.id,
+            _ => s.key == saved.key,
+        });
+        if !there {
+            self.keys.push(saved.clone());
+        }
+    }
 }
 
 /// Bring the window's toast model to `want` in place, by id (X15RFTP): a toast whose id is gone
