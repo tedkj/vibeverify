@@ -157,8 +157,8 @@ cargo build --release --locked
 ```
 
 The app is then at `target\release\vibeverify.exe`, its command line at
-`target\release\vibeverify-cli.exe`. `vendor/` holds Slint's `i-slint-core` 1.18.1
-with one small repaint fix; `vendor/README.md` says what changed and why.
+`target\release\vibeverify-cli.exe`. Slint is used as published
+(`vendor/README.md` says why the patched copy it once carried is gone).
 
 ### Building the installer
 
