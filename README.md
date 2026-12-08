@@ -23,15 +23,24 @@ its exit code (`--help` lists them).
   locks and temporary files in `%LOCALAPPDATA%\com.tedkj.vibeverify\runs` (run files go after 30
   days). A finished run's file holds the paths it checked.
 - The installer adds a Start menu shortcut, a "Send to" entry in Explorer and an entry in Installed
-  apps. Uninstalling removes them and the app, and leaves your settings where they are.
+  apps. Uninstalling removes them and the app's files in its install folder. It leaves
+  `%APPDATA%\com.tedkj.vibeverify` (your settings and keys) and `%LOCALAPPDATA%\com.tedkj.vibeverify`
+  (the command line's run files), so a reinstall finds them. Delete those folders if you want them
+  gone.
 
 ## What it connects to
 
-Everything happens on this computer, with two exceptions, both only when you press them:
+Everything happens on this computer, with three exceptions. The first two happen only when you
+press them:
 
 - **Look online** in the certificate view lets Windows fetch a certificate's missing issuers.
 - **Check this install** in About fetches VibeVerify's signed release list from getvibeware.com to
-  compare your install with it.
+  compare your install with it. It does not ask whether the signing certificate was revoked, since
+  that would need the network. It compares each file with the signed release list instead. An old
+  copy of that list can hide that a newer version exists. It cannot make a changed file pass.
+- **Windows' code signature check**, which runs on every file you drop, takes revocation lists and
+  missing certificates from Windows' cache only. Windows' own automatic root-certificate update is
+  not switched off for that check, though, and may contact Windows Update.
 
 ## From a script or an AI agent
 
@@ -57,6 +66,10 @@ never advice.
 | `sums <folder> [--replace] [--download-online]` | Writes `SHA256SUMS` for a folder, as the window's Create does; replaces an existing one only with `--replace` |
 | `keys [add <name> --key <RW...>\|--stdin] [remove <key id>]` | The minisign keys VibeVerify trusts: its own and the ones you added; `add` and `remove` change that list as the window's Keys… does |
 | `start check\|sums ...`, `status <id>`, `stop <id>`, `runs` | The same in the background for big folders (at most 4 at once), its answer so far, ending it early, and the list |
+
+A background run (`start`) leaves the terminal's job when the job allows it, so it keeps running
+after the terminal closes. `stop <id>` ends it. With `--out <file> --overwrite`, the old file is
+gone once the run starts.
 
 A verdict is an answer, not an error: `ok` is true and `verdict.code` keeps `VibeVerify.exe
 --check`'s numbers (0 verified, 1 failed, 2 nothing to check against, 3 intact but not verified),
@@ -139,18 +152,23 @@ built-in key alone and say so, and `sums` never writes into those folders (`own_
 
 Get the installer from [Releases](https://github.com/tedkj/vibeverify/releases) or from
 [getvibeware.com](https://getvibeware.com). It installs for your user only, without admin rights.
-The installer, VibeVerify.exe and its uninstaller are code signed by "Open Source Developer Ted
-Kenneth Johansen" (right-click the file, Properties, Digital Signatures). The certificate is new, so
-Windows SmartScreen may still warn before it runs. Compare the installer's SHA-256 with the one in
-`SHA256SUMS.txt` on the release page (or drop it on VibeVerify, once you have it):
+The installer, VibeVerify.exe, VibeVerify-cli.exe and the uninstaller are code signed by "Open
+Source Developer Ted Kenneth Johansen" (right-click the file, Properties, Digital Signatures). The
+certificate is new, so Windows SmartScreen may still warn before it runs. Compare the installer's
+SHA-256 with the one in `SHA256SUMS.txt` on the release page (or drop it on VibeVerify, once you
+have it):
 
 ```powershell
 Get-FileHash .\VibeVerify_0.2.2-preview_x64-setup.exe
 ```
 
+Builds are not reproducible yet. The hash and the signature show that your download is the
+published file. They do not show that it was built from this source.
+
 ## Building from source
 
-You need a current stable Rust toolchain on Windows (the MSVC target).
+You need Rust 1.99.1 on Windows (the MSVC target). `rust-toolchain.toml` pins that version, so
+rustup fetches it for you.
 
 ```sh
 cargo build --release --locked
@@ -159,6 +177,13 @@ cargo build --release --locked
 The app is then at `target\release\vibeverify.exe`, its command line at
 `target\release\vibeverify-cli.exe`. Slint is used as published
 (`vendor/README.md` says why the patched copy it once carried is gone).
+
+The test suites are kept out of this repository. Comments in the code that name a file under
+`tests/` refer to them. Short codes in comments, such as RAB-3, and mentions of SPEC or DECISIONS
+point to the author's own notes, which are not published. `cli_guard.rs`, `cli_core.rs` and
+`cli_runs.rs` are the same files in every VibeWare app, byte for byte. Not every app uses every
+part of them. `cargo audit` reports 0 vulnerabilities, and a handful of "unmaintained" notices for
+crates the UI toolkit (Slint) pulls in.
 
 ### Building the installer
 

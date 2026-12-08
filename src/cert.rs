@@ -269,6 +269,7 @@ fn blob(b: &[u8]) -> CRYPT_INTEGER_BLOB {
 }
 
 fn last_error() -> (u32, String) {
+    // SAFETY: GetLastError takes no arguments and only reads this thread's last-error value.
     let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
     (code, std::io::Error::from_raw_os_error(code as i32).to_string().trim_end_matches(['.', ' ', '\r', '\n']).to_string())
 }
@@ -278,6 +279,8 @@ pub fn windows_reads_certificate(der: &[u8]) -> bool {
     if der.is_empty() || der.len() > u32::MAX as usize {
         return false;
     }
+    // SAFETY: `der` is a live slice passed with its length (checked above to fit a u32); Windows
+    // copies the bytes into the context, and a context it returns is freed once, right away.
     unsafe {
         let c = CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32);
         if c.is_null() {
@@ -289,15 +292,23 @@ pub fn windows_reads_certificate(der: &[u8]) -> bool {
 }
 
 /// The certificates of a store, as DER, in the store's order.
+///
+/// # Safety
+/// `store` must be an open certificate store handle that stays open for the call.
 unsafe fn store_certificates(store: HCERTSTORE) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let mut c: *mut CERT_CONTEXT = std::ptr::null_mut();
     loop {
+        // SAFETY: `store` is open (the caller's promise), and `c` is null or the context the last
+        // call returned, which this call frees as it moves on.
         c = unsafe { CertEnumCertificatesInStore(store, c) };
         if c.is_null() {
             break;
         }
+        // SAFETY: `c` is a non-null context from the store, valid until the next enumeration call.
         let cx = unsafe { &*c };
+        // SAFETY: the context holds `cbCertEncoded` bytes at `pbCertEncoded`; they are copied out
+        // before the next call frees it.
         out.push(unsafe { std::slice::from_raw_parts(cx.pbCertEncoded, cx.cbCertEncoded as usize) }.to_vec());
     }
     out
@@ -306,6 +317,8 @@ unsafe fn store_certificates(store: HCERTSTORE) -> Vec<Vec<u8>> {
 /// The certificates of a PKCS #7 message (a `.p7b`), through a store of its own.
 pub fn pkcs7_certificates(der: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let b = blob(der);
+    // SAFETY: `b` points at `der` with its length and both outlive the call (the store keeps its
+    // own copy of what it decodes); the store is checked for null, read while open and closed once.
     unsafe {
         let store = CertOpenStore(CERT_STORE_PROV_PKCS7, ENCODING, 0, 0, &b as *const _ as *const _);
         if store.is_null() {
@@ -318,6 +331,8 @@ pub fn pkcs7_certificates(der: &[u8]) -> Result<Vec<Vec<u8>>, String> {
 }
 
 fn is_pfx(bytes: &[u8]) -> bool {
+    // SAFETY: the blob points at `bytes` with its length (checked to fit a u32), alive for the
+    // call; Windows only reads it.
     !bytes.is_empty() && bytes.len() < u32::MAX as usize && unsafe { PFXIsPFXBlob(&blob(bytes)) } != 0
 }
 
@@ -331,6 +346,8 @@ fn read_pfx(out: &mut Inspected, bytes: &[u8], password: Option<&str>) {
         None => {
             // No password asked yet: an empty one (written either way by different tools).
             let empty = [0u16];
+            // SAFETY: `b` points at `bytes` with its length; `empty` is a NUL-terminated wide
+            // string and a null password is one Windows takes. Both live through the calls.
             let ok = unsafe { PFXVerifyPassword(&b, empty.as_ptr(), 0) != 0 || PFXVerifyPassword(&b, std::ptr::null(), 0) != 0 };
             if !ok {
                 out.pfx = Pfx::Locked;
@@ -342,7 +359,10 @@ fn read_pfx(out: &mut Inspected, bytes: &[u8], password: Option<&str>) {
     // In memory only, through CNG (with a legacy CSP the key is dropped, not kept in memory).
     // Never CRYPT_USER_PROTECTED (a dialog) or CRYPT_EXPORTABLE.
     const FLAGS: u32 = PKCS12_NO_PERSIST_KEY | PKCS12_ALWAYS_CNG_KSP;
+    // SAFETY: `b` points at `bytes` with its length and `pw` is a NUL-terminated UTF-16 string,
+    // both alive through the call; the store it returns is checked for null and closed below.
     let store = unsafe { PFXImportCertStore(&b, pw.as_ptr(), FLAGS) };
+    // SAFETY: as above, with a null password, which Windows takes as none.
     let store = if store.is_null() && password.is_none() { unsafe { PFXImportCertStore(&b, std::ptr::null(), FLAGS) } } else { store };
     drop(pw);
     if store.is_null() {
@@ -360,6 +380,9 @@ fn read_pfx(out: &mut Inspected, bytes: &[u8], password: Option<&str>) {
         return;
     }
     out.pfx = Pfx::Open;
+    // SAFETY: `store` is the non-null store imported above and stays open through the loop. Each
+    // context the enumeration returns is valid until the next call: its bytes are copied out and
+    // its key is read before then. The store is closed once, after the loop.
     unsafe {
         let mut c: *mut CERT_CONTEXT = std::ptr::null_mut();
         loop {
@@ -385,21 +408,34 @@ fn read_pfx(out: &mut Inspected, bytes: &[u8], password: Option<&str>) {
 }
 
 /// The public half of the private key a PFX certificate came with; None when it has none.
+///
+/// # Safety
+/// `c` must be a valid certificate context whose store stays open for the call.
 unsafe fn pfx_key_public(c: *const CERT_CONTEXT) -> Option<Result<PubKey, String>> {
     // `PKCS12_NO_PERSIST_KEY` keeps the imported key as an in-memory CNG key handle on its
     // certificate (CERT_NCRYPT_KEY_HANDLE_PROP_ID); the certificate owns it (freed with the
     // store). A certificate without the property came without a key.
     let mut key: usize = 0;
     let mut len = std::mem::size_of::<usize>() as u32;
+    // SAFETY: `c` is valid (the caller's promise); the property is a handle-sized value, and `key`
+    // is a usize with `len` set to its size, so Windows writes no more than it holds.
     let ok = unsafe { CertGetCertificateContextProperty(c, CERT_NCRYPT_KEY_HANDLE_PROP_ID, &mut key as *mut usize as *mut _, &mut len) };
     if ok == 0 || key == 0 {
         return None;
     }
+    // SAFETY: `key` is the CNG key handle the certificate owns, alive as long as its store, which
+    // the caller keeps open.
     Some(unsafe { export_public(key, CERT_NCRYPT_KEY_SPEC) })
 }
 
+/// # Safety
+/// `key` must be a valid key handle of the kind `spec` names, alive for the call.
 unsafe fn export_public(key: HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, spec: CERT_KEY_SPEC) -> Result<PubKey, String> {
     let mut len = 0u32;
+    // SAFETY: `key` is valid (the caller's promise). The first call only asks for the size; the
+    // buffer then holds at least `len` bytes, 8-byte aligned for the pointers in
+    // CERT_PUBLIC_KEY_INFO, and `info` is read only after Windows has filled it. Its pointers
+    // point into `buf`, which lives until the function returns.
     unsafe {
         if CryptExportPublicKeyInfoEx(key, spec, X509_ASN_ENCODING, std::ptr::null(), 0, std::ptr::null(), std::ptr::null_mut(), &mut len) == 0 || len == 0 {
             return Err(format!("Windows could not give its public half: {}", last_error().1));
@@ -415,11 +451,19 @@ unsafe fn export_public(key: HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, spec: CERT_KEY_SPE
 }
 
 /// A CERT_PUBLIC_KEY_INFO Windows filled in, as a `PubKey`.
+///
+/// # Safety
+/// Each pointer in `info` must be null or valid for the length beside it, as Windows fills them,
+/// and its object id a NUL-terminated string.
 unsafe fn spki_of(info: &CERT_PUBLIC_KEY_INFO) -> Result<PubKey, der::Bad> {
+    // SAFETY: a non-null pointer and its count come from the same `info`, which the caller vouches
+    // for; a null pointer or a zero count gives an empty slice without a read.
     let slice = |p: *const u8, n: u32| if p.is_null() || n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n as usize) } };
     if info.Algorithm.pszObjId.is_null() {
         return Err("no algorithm");
     }
+    // SAFETY: `pszObjId` is not null (checked above) and is a NUL-terminated string (the caller's
+    // promise).
     let oid = unsafe { std::ffi::CStr::from_ptr(info.Algorithm.pszObjId as *const std::ffi::c_char) }.to_string_lossy().into_owned();
     let params = slice(info.Algorithm.Parameters.pbData, info.Algorithm.Parameters.cbData);
     if info.PublicKey.cUnusedBits != 0 {
@@ -491,8 +535,11 @@ pub fn public_of(k: &PrivateKey) -> Result<PubKey, String> {
 /// is destroyed at once.
 fn cng_accepts(alg: BCRYPT_ALG_HANDLE, kind: windows_sys::core::PCWSTR, b: &[u8]) -> Result<(), String> {
     let mut h: BCRYPT_KEY_HANDLE = std::ptr::null_mut();
+    // SAFETY: `alg` is one of CNG's built-in pseudo-handles, valid for the whole process; `kind` is
+    // a static wide string; `b` is a live slice passed with its length; `h` receives the handle.
     let st = unsafe { BCryptImportKeyPair(alg, std::ptr::null_mut(), kind, &mut h, b.as_ptr(), b.len() as u32, 0) };
     if !h.is_null() {
+        // SAFETY: `h` is the key handle the import just made, destroyed once, here.
         unsafe { BCryptDestroyKey(h) };
     }
     if st < 0 {
@@ -503,6 +550,9 @@ fn cng_accepts(alg: BCRYPT_ALG_HANDLE, kind: windows_sys::core::PCWSTR, b: &[u8]
 
 /// Whether a request's own signature checks out with the key it holds (Windows' check).
 pub fn request_signature(der: &[u8], spki: &[u8]) -> Result<bool, String> {
+    // SAFETY: `spki` and `der` are live slices passed with their lengths. CRYPT_DECODE_ALLOC_FLAG
+    // makes Windows allocate the decoded `info` (written through the pointer to it); `info` is
+    // used for the check and then freed once with LocalFree. The last error is read before that.
     unsafe {
         let mut info: *mut CERT_PUBLIC_KEY_INFO = std::ptr::null_mut();
         let mut len = 0u32;
@@ -557,6 +607,9 @@ pub struct Chainer {
 
 impl Chainer {
     pub fn new(entries: &[Entry]) -> Result<Chainer, String> {
+        // SAFETY: the memory store is checked for null before use; each certificate is added from
+        // a live slice with its length (Windows copies it, no context is asked back). The store is
+        // kept as an address and closed once, in Drop.
         unsafe {
             let store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, std::ptr::null());
             if store.is_null() {
@@ -576,6 +629,11 @@ impl Chainer {
     /// Windows' root list is not updated, and revocation is not asked for.
     pub fn chain(&self, der: &[u8], online: bool) -> Result<Chain, String> {
         use crate::hash::{Algo, digest, hex};
+        // SAFETY: `der` is a live slice with its length, and `leaf` is checked for null and freed
+        // once at the end. `para` is zeroed with its cbSize set. `self.store` is open while `self`
+        // lives. `ctx` is read only after a call that succeeded, its first chain's elements walked
+        // within the counts Windows gives (each element's bytes copied or hashed in place), and
+        // it is freed once after its last use.
         unsafe {
             let leaf = CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32);
             if leaf.is_null() {
@@ -624,6 +682,7 @@ impl Chainer {
 
 impl Drop for Chainer {
     fn drop(&mut self) {
+        // SAFETY: `self.store` is the store `new` opened, and this is the only place it is closed.
         unsafe { CertCloseStore(self.store as HCERTSTORE, 0) };
     }
 }

@@ -1,6 +1,8 @@
 //! Whether Windows trusts a file's code signature (exe, dll, msi, cab, ps1, cat, msix...):
-//! `WinVerifyTrust` with the generic Authenticode policy, no UI, revocation from the cache only
-//! (no network: it works offline and tells no certificate authority what is being checked).
+//! `WinVerifyTrust` with the generic Authenticode policy, no UI, revocation lists and missing
+//! certificates from the cache only (it works offline and tells no certificate authority what is
+//! being checked). Windows' own automatic root-certificate update is not switched off for this
+//! call and may contact Windows Update. The README says so.
 //! Windows' own files carry no signature of their own but are listed in a signed catalog: those
 //! are looked up in the system's catalogs (portable executables only; the lookup hashes the whole
 //! file). The signer's name comes from the certificate that signed it.
@@ -85,9 +87,15 @@ fn clean(s: &str) -> String {
 }
 
 /// The signer's display name from a verified trust state.
+///
+/// # Safety
+/// `state` must be null or the state handle of a WinVerifyTrust verify call not yet closed.
 unsafe fn signer_name(state: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
     use windows_sys::Win32::Security::Cryptography::{CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};
     use windows_sys::Win32::Security::WinTrust::{WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData};
+    // SAFETY: `state` is open (the caller's promise), so the provider data and signer it leads to
+    // live until it is closed. Every pointer is checked for null before it is followed, the chain
+    // only when it has at least one element. The name is written into `buf` with its length passed.
     unsafe {
         if state.is_null() {
             return None;
@@ -115,8 +123,15 @@ unsafe fn signer_name(state: windows_sys::Win32::Foundation::HANDLE) -> Option<S
 }
 
 /// One WinVerifyTrust call (verify, read the signer, close). `data` has its union filled in.
+///
+/// # Safety
+/// The structure `data`'s union points at, and every string and handle in it, must stay valid
+/// for the call.
 unsafe fn trust(mut data: windows_sys::Win32::Security::WinTrust::WINTRUST_DATA) -> (u32, Option<String>) {
     use windows_sys::Win32::Security::WinTrust::*;
+    // SAFETY: `data` has its size set here and its union filled by the caller, valid for the call
+    // (the caller's promise). The state the verify call opens is read once for the signer and
+    // then closed with the same `data`, so it is closed exactly once.
     unsafe {
         data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
         data.dwUIChoice = WTD_UI_NONE;
@@ -166,12 +181,19 @@ pub fn is_pe(file: &std::fs::File) -> bool {
 }
 
 /// The catalog check for a file that carries no signature of its own.
+///
+/// # Safety
+/// `file` must be open for reading for the whole call (it is borrowed, so it is).
 unsafe fn catalog(path: &Path, file: &std::fs::File) -> Option<(u32, Option<String>)> {
     use windows_sys::Win32::Security::Cryptography::Catalog::*;
     use windows_sys::Win32::Security::WinTrust::*;
     let handle = file.as_raw_handle();
     // SHA-256 catalogs first, then the older SHA-1 ones.
     for alg in [windows_sys::core::w!("SHA256"), windows_sys::core::w!("SHA1")] {
+        // SAFETY: `handle` is the borrowed file's, open for the call. The first hash call asks
+        // only for the size and the second writes into a buffer of that size. `ci` has its cbStruct
+        // set. `tag`, `member`, `hash` and `ci` outlive the `trust` call that points at them. The
+        // catalog context and the admin context are each released once, on every path.
         unsafe {
             let mut admin: isize = 0;
             if CryptCATAdminAcquireContext2(&mut admin, std::ptr::null(), alg, std::ptr::null(), 0) == 0 {
@@ -327,9 +349,12 @@ fn check_open(path: &Path, file: &std::fs::File) -> Verdict {
     let mut info = WINTRUST_FILE_INFO { cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: wide.as_ptr(), hFile: file.as_raw_handle(), pgKnownSubject: std::ptr::null_mut() };
     let mut data = WINTRUST_DATA { dwUnionChoice: WTD_CHOICE_FILE, ..Default::default() };
     data.Anonymous.pFile = &mut info;
+    // SAFETY: `info` and the `wide` path it points at live to the end of this function, and its
+    // handle is the borrowed `file`'s, open throughout.
     let (code, signer) = unsafe { trust(data) };
     if code == TRUST_E_NOSIGNATURE
         && is_pe(file)
+        // SAFETY: `file` is borrowed, so it stays open for the call.
         && let Some((c, s)) = unsafe { catalog(path, file) }
     {
         return classify(c, s, true);
