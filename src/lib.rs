@@ -17,6 +17,7 @@ pub mod host;
 pub mod inspect;
 pub mod minisign;
 pub mod motw;
+pub mod portable;
 pub mod prefs;
 pub mod sums;
 pub mod text;

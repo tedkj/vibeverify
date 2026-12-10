@@ -25,8 +25,15 @@ its exit code (`--help` lists them).
 - The installer adds a Start menu shortcut, a "Send to" entry in Explorer and an entry in Installed
   apps. Uninstalling removes them and the app's files in its install folder. It leaves
   `%APPDATA%\com.tedkj.vibeverify` (your settings and keys) and `%LOCALAPPDATA%\com.tedkj.vibeverify`
-  (the command line's run files), so a reinstall finds them. Delete those folders if you want them
-  gone.
+  (the command line's run files), so a reinstall finds them. A `VibeVerify-data` folder beside the
+  exe stays too, and the uninstaller says where it is. Delete those folders if you want them gone.
+- Run from a USB stick (or with a file named `portable` next to the exe) it keeps all of that in
+  `VibeVerify-data` beside the exe instead: settings and keys in `config`, the run files in
+  `local`. Nothing goes to the PC's profile or registry then, but Windows still records that a
+  program ran (Prefetch, recent-programs lists) and the folders its file dialogs opened. The keys
+  you trust travel with the stick: anyone who holds a stick that can be written can add a key to
+  that list, as anyone who can write your profile can, only more easily. A stick that cannot be
+  written keeps the settings and keys it has, and changes last until VibeVerify closes.
 
 ## What it connects to
 
@@ -163,6 +170,11 @@ Get-FileHash .\VibeVerify_0.2.4_x64-setup.exe
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
 published file. They do not show that it was built from this source.
+
+There is a portable copy too, `VibeVerify_<version>_x64-portable.zip`, on the same release page:
+the same two signed exes with a file named `portable` beside them, and no installer. Unzip it
+anywhere and start `VibeVerify.exe`; it keeps what it saves in `VibeVerify-data` next to the exe.
+Its SHA-256 is in `SHA256SUMS.txt` as well. The Send to entry comes with the installer only.
 
 ## Building from source
 

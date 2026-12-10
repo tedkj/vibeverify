@@ -413,9 +413,12 @@ pub type Walk = Box<dyn Fn(&Checked, guard::WalkRules) -> Result<guard::Walked, 
 /// shared with a background run's worker thread, so `Send + Sync`.
 pub struct Services {
     /// The app's folders (`folders`): run files go to `local_data\runs`, prefs.json (the trusted
-    /// keys) is read from `config`; nothing is written into either but the run machinery's own
-    /// files.
+    /// keys) is read from `config`, and written there only by `keys add` and `keys remove`.
     pub paths: crate::host::Paths,
+    /// The other place the window's folders could be (installed or portable): never written into.
+    pub also: Vec<PathBuf>,
+    /// A portable copy's exe folder: its `VibeVerify-data` is made right before the first write.
+    pub portable: Option<PathBuf>,
     /// Let `ms` pass (a sleep; the tests move their clock).
     pub pause: Box<dyn Fn(u64) + Send + Sync>,
     /// Now, ms since 1970.
@@ -471,10 +474,13 @@ fn read_stdin(cap: usize) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
 
 impl Services {
     /// The real services: the system's clocks and files, these folders.
-    pub fn system(paths: crate::host::Paths) -> Services {
+    pub fn system(home: Home) -> Services {
+        let Home { paths, also, portable } = home;
         let elevated = guard::elevation();
         Services {
             paths,
+            also,
+            portable,
             pause: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
             now_ms: Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)),
             offset: core::local_offset_min,
@@ -506,18 +512,40 @@ impl Services {
     }
 }
 
-/// The app's own folders, as the window has them, named without Windows opening them
-/// (`host::paths_unverified`; judged by `cli_guard::on_this_pc` before anything opens them), or a dev home's
-/// in a dev-hooks build with VIBEVERIFY_DEV_HOME set, as the window's `main` takes it.
-pub fn folders() -> crate::host::Paths {
+/// Where the window keeps its folders, as the command line takes them.
+#[derive(Clone, Debug)]
+pub struct Home {
+    /// The app's folders: the profile's, a portable copy's beside its exe, or a dev home's.
+    pub paths: crate::host::Paths,
+    /// The other place the window's folders could be (installed or portable): never written into.
+    pub also: Vec<PathBuf>,
+    /// A portable copy's exe folder.
+    pub portable: Option<PathBuf>,
+}
+
+/// The app's own folders, as the window takes them: the profile's, named without Windows opening
+/// them (`host::paths_unverified`; judged by `cli_guard::on_this_pc` before anything opens them),
+/// or a portable copy's beside the exe (a `portable` file there, or a removable disk:
+/// `portable::has_marker`, `portable::on_removable`, decided without the window's `detect`, which
+/// writes a probe file), or a dev home's in a dev-hooks build with VIBEVERIFY_DEV_HOME set, as the
+/// window's `main` takes it.
+pub fn folders() -> Home {
+    let exe = crate::portable::final_path(&std::env::current_exe().unwrap_or_default());
+    let installed = crate::host::paths_unverified();
+    let dir = exe.parent().map(Path::to_path_buf);
+    let portable = dir.as_deref().filter(|d| crate::portable::has_marker(d) || crate::portable::on_removable(&exe)).map(Path::to_path_buf);
+    let beside = dir.as_deref().map(crate::portable::paths);
     #[allow(unused_mut)]
-    let mut p = crate::host::paths_unverified();
+    let mut home = match portable {
+        Some(d) => Home { paths: crate::portable::paths(&d), also: vec![installed.config, installed.local_data], portable: Some(d) },
+        None => Home { paths: installed, also: beside.map(|b| vec![b.config, b.local_data]).unwrap_or_default(), portable: None },
+    };
     // Live checks only: a dev home stands in for the profile's folders. Never in a shipped build.
     #[cfg(feature = "dev-hooks")]
-    if let Some(home) = std::env::var_os("VIBEVERIFY_DEV_HOME").map(PathBuf::from) {
-        p = crate::host::Paths { config: home.join("config"), local_data: home.join("local") };
+    if let Some(h) = std::env::var_os("VIBEVERIFY_DEV_HOME").map(PathBuf::from) {
+        home = Home { paths: crate::host::Paths { config: h.join("config"), local_data: h.join("local") }, also: Vec::new(), portable: None };
     }
-    p
+    home
 }
 
 /// What the shared run machinery needs from VibeVerify: its error type, its path rule and reader,
@@ -853,8 +881,17 @@ fn keys_line(p: &core::Parsed) -> Result<KeysLine, Usage> {
 
 /// What the command came to.
 fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
-    if needs_own(&l) && !off_pc(svc).is_empty() {
+    // The folders this copy uses (the other place may be off this PC without stopping anything).
+    if needs_own(&l) && !guard::split_on_pc(&[svc.paths.config.clone(), svc.paths.local_data.clone()]).1.is_empty() {
         return Outcome::fail(profile_off_pc());
+    }
+    // A fresh portable copy whose window never ran has no VibeVerify-data yet: it is made right
+    // before the first write (a change of the keys, a background run's files). A failure is left
+    // to the writer, which then refuses in its own words (a write-protected stick).
+    if matches!(&l, Line::Keys(KeysLine::Add { .. } | KeysLine::Remove { .. }) | Line::Start(..) | Line::Detached { .. })
+        && let Some(dir) = &svc.portable
+    {
+        let _ = crate::portable::make_data_root(dir);
     }
     let r = match l {
         // core answers help and version itself.
@@ -915,9 +952,12 @@ impl Places for Services {
     }
 }
 
-/// VibeVerify's own folders, as the exe names them (unverified: nothing opened yet).
+/// VibeVerify's own folders, as the exe names them (unverified: nothing opened yet), and the other
+/// place the window's folders could be (installed or portable).
 fn own(svc: &Services) -> Vec<PathBuf> {
-    vec![svc.paths.config.clone(), svc.paths.local_data.clone()]
+    let mut own = vec![svc.paths.config.clone(), svc.paths.local_data.clone()];
+    own.extend(svc.also.iter().cloned());
+    own
 }
 
 /// The folders nothing is written into: VibeVerify's own that are on this PC, and when elevated

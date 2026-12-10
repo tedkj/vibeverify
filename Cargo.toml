@@ -88,6 +88,8 @@ windows-sys = { version = "0.101", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_System_IO",
+    # Portable mode: whether the exe's disk is a stick or a card (its bus).
+    "Win32_System_Ioctl",
 ] }
 
 [build-dependencies]

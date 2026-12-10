@@ -12,6 +12,7 @@ use crate::expected::{self, Expected, Pasted};
 use crate::hash::{self, Algo, HashError, Hashed};
 use crate::inspect::{self, Gathered, Pass, SigFile};
 use crate::minisign::{self, Outcome};
+use crate::portable::Mode;
 use crate::sums::{self, Planned};
 use crate::time;
 use crate::verdict::{self, Facts, Sig, Source, Tone};
@@ -52,10 +53,15 @@ pub struct Deps {
     pub fetch: Fetcher<str, Fetched>,
     /// What the check holds the list to: the app, its version, the list's key, the code signer.
     pub release: Release,
+    /// Installed, or portable (settings beside the exe; read-only: in memory).
+    pub mode: Mode,
 }
 
 /// A blocking call the check's worker makes.
 pub type Fetcher<A, R> = Arc<dyn Fn(&A) -> R + Send + Sync>;
+
+/// What Windows records of any program it runs: said in the Portable chip's tip.
+const PORTABLE_TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists) and the folders its file dialogs opened.";
 
 /// How often the window looks whether a running check has its answer.
 const CHECK_POLL_MS: u64 = 50;
@@ -834,6 +840,7 @@ pub struct App {
     inspect: Fetcher<bool, Local>,
     fetch: Fetcher<str, Fetched>,
     release: Release,
+    mode: Mode,
     check_rows: Rc<VecModel<CheckRow>>,
     /// The toasts on screen: one model for the window's life, changed in place by id, so a
     /// toast that stays keeps its element (a screen reader announces it once, X15RFTP).
@@ -1035,6 +1042,7 @@ impl App {
             inspect: deps.inspect,
             fetch: deps.fetch,
             release: deps.release,
+            mode: deps.mode,
             check_rows: Rc::new(VecModel::default()),
             toast_rows: Rc::new(VecModel::default()),
             check_timer: Timer::default(),
@@ -1043,12 +1051,23 @@ impl App {
         ui.set_check_rows(ModelRc::from(app.check_rows.clone()));
         ui.set_toasts(ModelRc::from(app.toast_rows.clone()));
         app.show_rows(&Rows::idle());
-        // About's version line. VibeVerify has no portable mode: it is always installed.
+        // About's version line, and the Portable chip with where a portable copy keeps its settings.
         let bits = if cfg!(target_pointer_width = "64") { "64-bit" } else { "32-bit" };
-        ui.set_about_line(SharedString::from(format!("version {} · {bits} · installed for you", crate::VERSION)));
+        let how = if app.mode.portable() { "portable" } else { "installed for you" };
+        ui.set_about_line(SharedString::from(format!("version {} · {bits} · {how}", crate::VERSION)));
+        ui.set_portable(app.mode.portable());
+        let data = app.mode.dir().map(|d| crate::text::clean_max(&d.join(crate::portable::DATA).to_string_lossy(), 2048)).unwrap_or_default();
+        ui.set_portable_tip(SharedString::from(match &app.mode {
+            Mode::Portable { .. } => format!("Settings and your trusted keys are kept in {data}. {PORTABLE_TRACE}"),
+            Mode::ReadOnly { .. } => format!("{data} cannot be written: settings and trusted keys are kept until VibeVerify closes. {PORTABLE_TRACE}"),
+            Mode::Installed => String::new(),
+        }));
         app.push_all();
         if app.store.broken() {
             app.toast("prefs.json could not be read: the settings are back to their defaults, and the old file will be kept as prefs.json.broken", ToastKind::Error);
+        }
+        if matches!(app.mode, Mode::ReadOnly { .. }) {
+            app.toast("Portable, read-only: settings and trusted keys will not be kept", ToastKind::Info);
         }
         app
     }
@@ -2519,7 +2538,7 @@ impl App {
             (false, Some(t)) => format!("{name} · {} · read in {}", s.summary, time::took(t)),
             _ => name.clone(),
         };
-        ui.set_status_left(status.into());
+        self.set_status(&ui, status);
     }
 
     // ---------- keys ----------
@@ -2774,7 +2793,7 @@ impl App {
         ui.set_pre_seq(st.pre_seq);
         ui.set_pre_status(s.into());
         ui.set_pre_tone(t);
-        ui.set_status_left(if st.opening { "Opening…".into() } else { "Drop a file, or open one with Ctrl+O".into() });
+        self.set_status(&ui, if st.opening { "Opening…" } else { "Drop a file, or open one with Ctrl+O" }.into());
     }
 
     fn push_one(&self) {
@@ -2884,7 +2903,12 @@ impl App {
         } else {
             name.clone()
         };
-        ui.set_status_left(status.into());
+        self.set_status(&ui, status);
+    }
+
+    /// The status line, starting with "Portable" for a portable copy.
+    fn set_status(&self, ui: &AppWindow, text: String) {
+        ui.set_status_left(if self.mode.portable() && !text.is_empty() { format!("Portable · {text}") } else { text }.into());
     }
 
     fn push_list(&self, rebuild: bool) {
@@ -2905,7 +2929,7 @@ impl App {
             ui.set_list_busy(true);
             ui.set_can_create(false);
             ui.set_list_progress(-1.0);
-            ui.set_status_left("Listing the files…".into());
+            self.set_status(&ui, "Listing the files…".into());
             return;
         };
         // Green only for what is verified; otherwise MATCHED, neutral, and the line says why.
@@ -2969,7 +2993,7 @@ impl App {
             // A speed for big reads only: for many small files the time is opening them, not reading.
             parts.push(if t >= Duration::from_millis(50) && l.bytes_done >= 64 << 20 { format!("{} in {} ({})", time::size(l.bytes_done), time::took(t), time::speed(l.bytes_done, t)) } else { format!("{} in {}", time::size(l.bytes_done), time::took(t)) });
         }
-        ui.set_status_left(parts.join(" · ").into());
+        self.set_status(&ui, parts.join(" · "));
     }
 
     // ---------- About's install check ----------
@@ -2991,8 +3015,8 @@ impl App {
         self.st.borrow_mut().check_rx = Some(rx);
         ui.set_checking(true);
         let (inspect, fetch, release) = (self.inspect.clone(), self.fetch.clone(), self.release.clone());
-        // VibeVerify has no portable mode: it is always installed, so the uninstaller is checked too.
-        let installed = true;
+        // Installed: the uninstaller and the command line are checked too; portable: the exe alone.
+        let installed = !self.mode.portable();
         std::thread::spawn(move || {
             let local = inspect(&installed);
             // The exe updated or replaced under this one while it ran: nothing to compare.

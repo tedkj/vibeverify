@@ -1,6 +1,6 @@
 // VibeVerify's main window. Layout and drawing only; every decision is made in Rust.
 
-import { Theme, Type, Icons, Icon, Chamfer, IconButton, Button, ButtonKind, TipLayer, Toast, ToastKind, Field } from "@vibeware";
+import { Theme, Type, Icons, Icon, Chamfer, IconButton, Button, ButtonKind, TipLayer, Toast, ToastKind, Field, TipArea } from "@vibeware";
 import { Brand, AboutDialog, CheckRow } from "brand.slint";
 import { HashLine, DiffLine, ListRow, KeyRow, CertLine, CertItem, CertLink, Tones } from "types.slint";
 import { AppIcons } from "parts.slint";
@@ -19,8 +19,37 @@ export struct ToastItem {
 }
 
 // Nothing open yet: the drop zone, Browse, and a field for a hash to compare with what comes.
-component EmptyView inherits Rectangle {
-    in property <string> pre-text;
+// "Portable": the copy runs from a stick, settings beside the exe (VibeRepos').
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <string> tooltip;
+    height: 22px;
+    width: lay.preferred-width;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-description: root.tooltip;
+    Chamfer {
+        width: 100%;
+        height: 100%;
+        stroke: Theme.line-strong;
+        cut: 5px;
+    }
+    lay := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    TipArea { tooltip: root.tooltip; }
+}
+
+component EmptyView inherits Rectangle {    in property <string> pre-text;
     in property <int> pre-seq;
     in property <string> pre-status;
     in property <int> pre-tone;
@@ -123,6 +152,11 @@ export component AppWindow inherits Window {
     in-out property <bool> about-open;
     // About's version line and its install check (the controller's words and states).
     in property <string> about-line;
+    in property <bool> portable;
+    in property <string> portable-tip;
+    // The width from which the bar has room for the Portable chip, by the buttons the view shows
+    // (measured at the minimum width: a certificate opened from a list shows the most).
+    property <length> chip-from: root.view == 3 && root.can-back ? 910px : root.view == 3 || root.can-back ? 790px : 0px;
     in property <[CheckRow]> check-rows;
     in property <bool> checking;
     in property <bool> checked;
@@ -289,10 +323,13 @@ export component AppWindow inherits Window {
 
         VerticalLayout {
             // ---- the bar ----
-            Rectangle {
+            bar := Rectangle {
                 height: 48px;
                 background: Theme.bg;
+                // Placed (x set), so the bar's own contents never size it: the window's width does,
+                // and the Portable chip below can go by that width.
                 HorizontalLayout {
+                    x: 0;
                     padding-left: 14px;
                     padding-right: 10px;
                     spacing: 8px;
@@ -303,6 +340,12 @@ export component AppWindow inherits Window {
                         Button { text: "Back to the list"; icon: AppIcons.back; kind: ButtonKind.ghost; inert: root.inert; clicked => { root.back(); } }
                     }
                     Rectangle { horizontal-stretch: 1; }
+                    // Only where the bar has room for it (the buttons a view shows decide how much the bar
+                    // holds); elsewhere the status line still starts with "Portable".
+                    if root.portable && bar.width >= root.chip-from: VerticalLayout {
+                        alignment: center;
+                        Badge { text: "Portable"; tooltip: root.portable-tip; }
+                    }
                     if root.view == 3: VerticalLayout {
                         alignment: center;
                         Button { text: "Hash this file"; icon: AppIcons.digest; kind: ButtonKind.ghost; tooltip: "Check it as a download: its hashes, signatures and where it came from"; inert: root.inert; clicked => { root.hash-file(); } }
