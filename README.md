@@ -91,7 +91,7 @@ A real run, trimmed where it says `...`:
 > VibeVerify-cli.exe check ...\files\one.txt --expect ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 {
   "app": "vibeverify",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "contract": 2,
   "elevated": false,
   "command": "check",
@@ -165,7 +165,7 @@ SHA-256 with the one in `SHA256SUMS.txt` on the release page (or drop it on Vibe
 have it):
 
 ```powershell
-Get-FileHash .\VibeVerify_0.2.4_x64-setup.exe
+Get-FileHash .\VibeVerify_0.2.5_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the

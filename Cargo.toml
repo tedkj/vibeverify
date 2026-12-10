@@ -1,6 +1,6 @@
 [package]
 name = "vibeverify"
-version = "0.2.4"
+version = "0.2.5"
 description = "VibeVerify: Checks that a download is the file you meant to get, and reads certificate files in plain words."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"
