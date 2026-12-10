@@ -2,7 +2,7 @@
 //! [arguments]` (contract 2, the same in every VibeWare app), a console program beside the
 //! window's exe (src/bin/vibeverify-cli.rs hands over here). This file is `companion.rs`, not
 //! `cli.rs`: the window's exe already has its own `cli.rs` (`VibeVerify.exe <file> [hash]` and the
-//! old text `--check`), family rule F5. Exactly one JSON document on stdout and an exit code; no
+//! old text `--check`). Exactly one JSON document on stdout and an exit code; no
 //! window, dialog, elevation or release-list check, no prefs write but the trusted keys (`keys add`
 //! / `remove`), and no network traffic of its own (`cert --online` lets Windows fetch issuers, as
 //! the window's Look online does).
@@ -19,12 +19,12 @@
 //!
 //! Trust: VibeWare's built-in key and the keys the person trusts, read from prefs.json through the
 //! guard with a cap (never the window's loader, which can keep a garbled file aside); `keys add` /
-//! `keys remove` change that list as the window's Keys… does (the parity round, LOOSEN row 5: the
+//! `keys remove` change that list as the window's Keys… does (the
 //! key only from `--key` or standard input, its id said), written the window's way through the
 //! guard's own-folder writer. A key file beside a download is never used. A PFX password comes
 //! from standard input only (`--password-stdin`); Look online is `cert --online`.
 //!
-//! Paths (F13, strict for this app): every path argument, and every path a checksum list names,
+//! Paths (strict for this app): every path argument, and every path a checksum list names,
 //! becomes a `cli_guard::Checked` before anything opens it, and no `\\server\share` path is taken
 //! at all (VibeVerify remembers no places and a planted share gains its user nothing): network
 //! files are read through a mapped drive letter only (`mapped`). Every file the engine reads is then judged
@@ -345,7 +345,7 @@ const DETACHED: Cmd = Cmd {
 /// rebuilt with them).
 const STATES: &[&str] = &[
     "needs_password", "wrong_password", "builtin", "already_trusted", "bad_key", "prefs_unreadable", "online_only", "is_folder", "not_a_folder", "no_key", "key_file_pfx", "has_list", "list_unreadable", "skipped", "unreadable", "changed_since", "changed_while_reading", "too_many",
-    // The guard's walk (A-Verify-1): a folder on another machine, a name that is not one plain
+    // The guard's walk: a folder on another machine, a name that is not one plain
     // name, too many junctions on the way (an online-only folder is `online_only`; a runs folder
     // that is a cloud placeholder is the run module's `placeholder`).
     "network", "odd_name", "too_deep", "placeholder",
@@ -792,10 +792,10 @@ fn check_args(p: &core::Parsed) -> Result<CheckArgs, Usage> {
         Some(_) if p.args.len() > 1 => return Err(core::usage(&APP, command, "--expect goes with one path only.", None)),
         Some(v) if v.chars().count() > EXPECT_CAP || v.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) => return Err(core::usage(&APP, command, "--expect takes a hash: at most 1024 characters, no control characters but line breaks and tabs.", Some(OsStr::new(v)))),
         // The target's file name goes with it, as the window gives its own: several lines pasted
-        // pick the one for that file (VERIFY-N-6).
+        // pick the one for that file.
         Some(v) => match expected::parse_pasted(v, Path::new(&p.args[0]).file_name().and_then(OsStr::to_str)) {
             Pasted::Value { expected, .. } => Some(expected),
-            // The window's words where they tell a person what to do become a code word (F2).
+            // The window's words where they tell a person what to do become a code word.
             Pasted::Invalid(why) if why.to_lowercase().contains("paste") => return Err(core::usage(&APP, command, "--expect is not a hash VibeVerify can compare with.", Some(OsStr::new(v))).with_detail("several_hashes")),
             Pasted::Invalid(why) => return Err(core::usage(&APP, command, "--expect is not a hash VibeVerify can compare with.", Some(OsStr::new(v))).with_detail(why)),
             Pasted::Empty => return Err(core::usage(&APP, command, "--expect cannot be empty.", None)),
@@ -862,7 +862,7 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
         Line::Check(a) => {
             svc.online.store(a.online, Ordering::SeqCst);
             match check(&a, svc, &AtomicBool::new(false), &mut |_| {}) {
-                // Cut off by its own limits: what it found, kept, and partial (F1).
+                // Cut off by its own limits: what it found, kept, and partial.
                 Ok(r) if r.cancelled || r.rows_capped => return Outcome { result: Some(r.json()), error: Some(Failure::new("partial", "The check stopped at its time limit or row cap; the result holds what it found by then.")) },
                 r => r.map(|r| r.json()),
             }
@@ -893,7 +893,7 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
 /// Whether the line cannot run without VibeVerify's own folders: a change of the trusted keys
 /// (keys add, keys remove) or the runs folder (start, the background copy, status, stop, runs).
 /// check and keys run with the built-in key alone when those folders are not on this PC
-/// (`trusted`: keys_unreadable), as LOOSEN row 4 has it.
+/// (`trusted`: keys_unreadable).
 fn needs_own(l: &Line) -> bool {
     !matches!(l, Line::Core | Line::Cert { .. } | Line::Sums(_) | Line::Check(_) | Line::Keys(KeysLine::List))
 }
@@ -901,7 +901,7 @@ fn needs_own(l: &Line) -> bool {
 // ---------- paths: the family's shared guard (`cli_guard`) ----------
 //
 // Every path an argument names, a run file's place and every file a checksum list names goes
-// through `check` (the path rule's text test, F13) before anything opens it. VibeVerify remembers
+// through `check` (the path rule's text test) before anything opens it. VibeVerify remembers
 // no places and takes no share path at all, also on a server with a drive letter mapped to it (a
 // planted path gains its user nothing): `Places` answers with no server, so every `\\server\share`
 // path is `unknown_server`, and Windows' table of this logon session is never asked.
@@ -1055,7 +1055,7 @@ struct Trusted {
 fn trusted(svc: &Services) -> Trusted {
     let vibeware = Key::vibeware();
     // VibeVerify's own folder off this PC (a profile kept on a server) is never opened: the
-    // built-in key alone, said (LOOSEN row 4).
+    // built-in key alone, said.
     if !guard::on_this_pc(&svc.paths.config) {
         return Trusted { prefs: crate::Prefs::default(), keys: vec![vibeware], unreadable: true };
     }
@@ -1213,7 +1213,7 @@ struct Progress {
 /// as the guard judges it (`judge`: no link, no device, not online only, an odd name or an error
 /// never taken as fine), and so must every file the engine looks for beside it (its checksum
 /// files, its signatures, their signatures); a folder target must walk (`folder_gate`), and the
-/// checksum lists at its top are judged as files (VERIFY-N-1, A-Verify-1).
+/// checksum lists at its top are judged as files.
 fn targets(a: &CheckArgs, svc: &Services) -> Result<Vec<(Target, OsString)>, Failure> {
     let mut out = Vec::new();
     for t in &a.targets {
@@ -1251,7 +1251,7 @@ fn folder_gate(c: &Checked, given: &Path, what: &str, svc: &Services) -> Result<
     }
     match (svc.walk)(c, RULES) {
         Ok(_) => Ok(()),
-        // A folder on a mapped network drive: read from that drive (the ruling on VERIFY3-N-3).
+        // A folder on a mapped network drive: read from that drive.
         Err(guard::WalkRefusal::Network) if mapped_drive(c, svc) => Ok(()),
         Err(guard::WalkRefusal::Missing { .. }) => Err(Failure::new("not_found", format!("There is nothing at the {what} path.")).with_path(given)),
         Err(r) => Err(refused(walk_word(r))),
@@ -1296,7 +1296,7 @@ fn not_plain(p: &Path, svc: &Services) -> Result<(), Failure> {
     }
 }
 
-// ---------- the engine's reads, through the guard (A-Verify-1) ----------
+// ---------- the engine's reads, through the guard ----------
 //
 // Every file the engine reads (a target, a checksum or signature file beside it, a checksum list,
 // a file a list names, a file of a folder `sums` hashes) is judged by the guard before anything
@@ -1362,13 +1362,13 @@ struct Seen {
 /// Where a file the guard saw is reached.
 enum Place {
     /// Through its folder as walked from the drive: held right after `judge_kept` (for the first
-    /// open, VERIFY3-N-2), else let go, and walked again (proved the same folders) for each open.
+    /// open), else let go, and walked again (proved the same folders) for each open.
     Walked(Mutex<guard::Walked>),
     /// By its checked path, through the guard's `open_input` (never a link at its last step, never
     /// off the drive its text names): a file on a mapped network drive (the ruling: the walk is for
     /// this PC's own disks; links on the server are the server's business), or an online-only file
     /// the caller asked to read (`--download-online`: the guard's `open_at` never opens a
-    /// placeholder, `open_input` does, on the walked folder's verbatim path; LOOSEN row 1).
+    /// placeholder, `open_input` does, on the walked folder's verbatim path).
     ByPath(Checked),
 }
 
@@ -1456,8 +1456,8 @@ fn judge(p: &Path, svc: &Services) -> Judged {
     judge_with(p, svc, false)
 }
 
-/// `judge`, the folder walked kept held for the first open, which follows at once (VERIFY3-N-2:
-/// one walk, not two, per file read).
+/// `judge`, the folder walked kept held for the first open, which follows at once: one walk,
+/// not two, per file read.
 fn judge_kept(p: &Path, svc: &Services) -> Judged {
     judge_with(p, svc, true)
 }
@@ -1525,8 +1525,8 @@ fn mapped_drive(c: &Checked, svc: &Services) -> bool {
 /// FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: an online-only placeholder.
 const PLACEHOLDER: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 
-/// A file on a mapped network drive, judged as the window's route reads it (the ruling on
-/// VERIFY3-N-3): the guard's `open_input` on the checked path (a regular file, never a link at its
+/// A file on a mapped network drive, judged as the window's route reads it:
+/// the guard's `open_input` on the checked path (a regular file, never a link at its
 /// last step, never off the drive its text names); not online only, unless `online`
 /// (`--download-online`).
 fn mapped(c: Checked, online: bool) -> Judged {
@@ -1611,7 +1611,7 @@ fn held_keeps_streams(h: &guard::Held) -> Option<bool> {
     ok.then_some(flags & FILE_NAMED_STREAMS != 0)
 }
 
-/// The download mark of an open file (`motw::read`, without a by-name open, VERIFY3-N-5): its
+/// The download mark of an open file (`motw::read`, without a by-name open): its
 /// `:Zone.Identifier` stream opened relative to the file's own handle (`NtCreateFile` with the
 /// file as RootDirectory and the name `:Zone.Identifier`, the documented way to open a stream of an
 /// open file), read up to `motw::MAX_STREAM`. No such stream, or a drive that keeps none: no mark;
@@ -1678,7 +1678,7 @@ fn read_part(s: &Seen, offset: u64, buf: &mut Vec<u8>) -> Result<(guard::Stamp, 
 /// verifier), read in parts (`read_part`: no handle held between them; the next part is read on
 /// a thread of its own while this one is hashed). Every part must be the file of the first part
 /// (identity, size, last write), and the first the file seen; else `Changed`, as a file that
-/// changed while it was read is (A-Verify-2). The hashes, and the stamp of the file read.
+/// changed while it was read is. The hashes, and the stamp of the file read.
 fn hash_seen(s: &Seen, algos: &[Algo], mut tap: Option<crate::hash::Tap<'_>>, cancel: &AtomicBool) -> Result<(crate::hash::Hashed, guard::Stamp), HashError> {
     let mut m = crate::hash::Multi::new(algos);
     let mut first = Vec::with_capacity(PART);
@@ -1769,8 +1769,8 @@ struct Tree {
 fn tree(dir: &Path, leave_out: &[String], cancel: &AtomicBool, svc: &Services) -> Result<Tree, String> {
     let leave: Vec<String> = leave_out.iter().map(|s| s.replace('/', "\\").to_lowercase()).collect();
     let root = guard::check_path(dir, &svc.cwd, svc).map_err(|r| r.word().to_string())?;
-    // A folder on a mapped network drive: listed by name as the window lists it (the ruling on
-    // VERIFY3-N-3; links on the server are the server's business), its files judged one by one
+    // A folder on a mapped network drive: listed by name as the window lists it (links
+    // on the server are the server's business), its files judged one by one
     // when read (`mapped`). Its entries are not known here (`changed_since` looks at each file).
     if matches!((svc.walk)(&root, RULES), Err(guard::WalkRefusal::Network)) && mapped_drive(&root, svc) {
         return Ok(Tree { listing: crate::sums::list(root.as_path(), leave_out, cancel)?, entries: Default::default() });
@@ -1869,8 +1869,8 @@ fn gather_at(p: &Path, svc: &Services) -> Result<crate::inspect::Gathered, Strin
     }
     let (exact, marks_lost) = s.folder_facts()?;
     let (sidecar, sidecar_unread) = crate::sums::find_expected_with(p, &|q, hint| probe_at(q, hint, svc), exact);
-    // The download mark: a stream of the very file, opened relative to the file's own handle
-    // (VERIFY3-N-5), never by name.
+    // The download mark: a stream of the very file, opened relative to the file's own handle,
+    // never by name.
     let mark = s.open().map_err(String::from).and_then(|f| mark_of(&f));
     match judge(p, svc) {
         Judged::File(now) if now.entry.id == s.entry.id => {}
@@ -1893,7 +1893,7 @@ fn gather_at(p: &Path, svc: &Services) -> Result<crate::inspect::Gathered, Strin
 /// The engine's checks (`cli::file_facts_by`, `cli::list_facts`) with every file reached through
 /// the guard.
 /// One check run's: each listed file's entry from the folder listings (`list`), the files already
-/// hashed (VERIFY3-N-2: a file named on many lines is read once per algorithm, keyed by its path
+/// hashed (a file named on many lines is read once per algorithm, keyed by its path
 /// and the stamp its listing gave), and the rows asked to be hashed (`ROWS_MAX`).
 struct Guarded<'a> {
     svc: &'a Services,
@@ -1959,9 +1959,9 @@ impl crate::cli::Reach for Guarded<'_> {
             Err(w) => return (Verdict::Error(w.into()), None),
         };
         // A program file (PE) is read by Windows through the handle: checked through the one
-        // opened through its folder, nothing by name (VERIFY3-N-5). Any other kind (an MSI, a
+        // opened through its folder, nothing by name. Any other kind (an MSI, a
         // script) Windows reads by path: checked as the window checks it, on the walked path, its
-        // name held for the check (`authenticode::check`, VERIFY3-N-1); a mapped drive's file too.
+        // name held for the check (`authenticode::check`); a mapped drive's file too.
         let (v, on) = if matches!(s.place, Place::Walked(_)) && crate::authenticode::is_pe(&file) {
             crate::authenticode::check_handle(&s.path(), &file)
         } else {
@@ -2031,7 +2031,7 @@ fn check(a: &CheckArgs, svc: &Services, cancel: &AtomicBool, progress: &mut dyn 
     let mut budget = a.limit;
     let mut done = Progress { files_total: Some(0), bytes_total: Some(0), ..Progress::default() };
     let mut reports = Vec::new();
-    // The deadline (--max, VERIFY3-N-2): a watcher turns it, or a stop asked, into the one flag
+    // The deadline (--max): a watcher turns it, or a stop asked, into the one flag
     // the engine looks at between files and blocks; what is not looked at by then says so.
     let deadline = std::time::Instant::now() + a.max;
     let (cut, timed, over) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
@@ -2160,8 +2160,8 @@ fn companion_of(list: &Checked, s: &expected::Sums, svc: &Services) -> Option<(C
 /// One file's checks (`cli::file_facts`), as a target.
 #[allow(clippy::too_many_arguments)]
 fn file_report(c: &Checked, expected: Option<(Expected, Source)>, a: &CheckArgs, t: &Trusted, svc: &Services, reach: &Guarded, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress), done: &mut Progress) -> TargetR {
-    // The file and every file the engine reads beside it, judged first (VERIFY-N-1, A-Verify-1;
-    // a target was judged already, the one file a checksum list is for is judged here); then
+    // The file and every file the engine reads beside it, judged first (a target was
+    // judged already, the one file a checksum list is for is judged here); then
     // every read goes through the guard (`Guarded`).
     let (size, barred) = match judge(c.as_path(), svc) {
         Judged::File(s) => (s.entry.size, None),
@@ -2196,7 +2196,7 @@ fn file_report(c: &Checked, expected: Option<(Expected, Source)>, a: &CheckArgs,
 /// A checksum list's check (`cli::list_facts`), as a target, every file reached through the guard
 /// (`Guarded`): the folder listed folder by folder (`tree`), each file the list names judged
 /// (`judge`) and read in parts through its folder's handle, or a refused row with the guard's word
-/// and never opened (A-Verify-1).
+/// and never opened.
 #[allow(clippy::too_many_arguments)]
 fn list_report(dir: &Checked, list: &Path, s: &expected::Sums, _a: &CheckArgs, t: &Trusted, budget: &mut usize, _svc: &Services, reach: &Guarded, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress), done: &mut Progress) -> TargetR {
     let base = *done;
@@ -2269,7 +2269,7 @@ impl VerdictR {
         self.code <= 3 && self.word == VERDICT_WORDS[usize::from(self.code)] && word_ok(REASONS, &self.reason)
     }
 
-    /// Its reason is one a target of this kind gives with this code (VERIFY-N-3): what the writer
+    /// Its reason is one a target of this kind gives with this code: what the writer
     /// writes (`reason`, `list_r`, `folder_report`), never `verified` for a mismatch.
     fn fits(&self, kind: &str) -> bool {
         const FILE: [&[&str]; 4] = [
@@ -2417,7 +2417,7 @@ impl SigR {
             Signed::NotARelease { signer, why } => SigR { signer: t(signer), detail: Some(clean(why, DETAIL_CAP)), ..base("not_a_release") },
             Signed::Tampered { signer, why } => SigR { signer: t(signer), detail: Some(clean(why, DETAIL_CAP)), ..base("bad") },
             Signed::UnknownKey { id } => SigR { key_id: t(id), ..base("unknown_key") },
-            // The engine's "changed since it was read; check it again" (a list read twice): a code (F2).
+            // The engine's "changed since it was read; check it again" (a list read twice): a code.
             Signed::Unsupported(why) if why.contains("changed since it was read") => base("changed"),
             Signed::Unsupported(why) => SigR { detail: Some(clean(why, DETAIL_CAP)), ..base("unsupported") },
         }
@@ -2603,7 +2603,7 @@ fn mark_url(u: &Option<String>, private: bool) -> Option<String> {
     }
     let (scheme, rest) = u.split_once("://")?;
     // The host ends at the first `/`, `\` (browsers read it as `/`), `?` or `#`; user info before
-    // an `@` is dropped (VERIFY-N-2).
+    // an `@` is dropped.
     let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or("");
     (!scheme.is_empty() && !host.is_empty()).then(|| clean(&format!("{scheme}://{host}"), MARK_URL_CAP))
@@ -2721,7 +2721,7 @@ fn file_r(c: &Checked, ff: &crate::cli::FileFacts, private: bool) -> FileR {
         Some(Win::NotSignable) => base("not_signable"),
         Some(Win::Invalid { signer, why }) => WindowsR { signer: signer.as_deref().map(t), detail: Some(d(why)), ..base("invalid") },
         Some(Win::Untrusted { signer, why }) => WindowsR { signer: signer.as_deref().map(t), detail: Some(d(why)), ..base("untrusted") },
-        // The engine's words that tell a person what to do become code words (F2).
+        // The engine's words that tell a person what to do become code words.
         Some(Win::Error(e)) if e == crate::authenticode::IN_USE => WindowsR { note: Some("in_use".into()), ..base("error") },
         Some(Win::Error(e)) if e == crate::authenticode::CHANGED => WindowsR { note: Some("changed".into()), ..base("error") },
         Some(Win::Error(e)) => WindowsR { detail: Some(d(e)), ..base("error") },
@@ -3061,7 +3061,7 @@ fn cert_bytes(given: &OsStr, what: &str, svc: &Services) -> Result<(Checked, zer
     }
     // Judged by the guard (its folder walked, the file looked at as itself: never a link, a
     // device, an odd name or an online-only file, whose reading would download it), then read
-    // through its folder's handle, never by its name (VERIFY-N-1, A-Verify-1).
+    // through its folder's handle, never by its name.
     let p = Path::new(given);
     let too_big = || Failure::refused(format!("The {what} is larger than a certificate file can be (4 MB), so it was not read."), "too_big").with_path(p);
     let s = match judge(c.as_path(), svc) {
@@ -3082,12 +3082,12 @@ fn cert_bytes(given: &OsStr, what: &str, svc: &Services) -> Result<(Checked, zer
 
 fn cert_read(file: &OsStr, key: Option<&OsStr>, ask: CertAsk, call: &Call, svc: &Services) -> Result<Outcome<J>, Failure> {
     use crate::cert::{self, Kind, Pfx};
-    // The password first, from standard input only (LOOSEN row 6; never argv: other processes,
+    // The password first, from standard input only (never argv: other processes,
     // logs and shell history see that), then the file.
     let password = if ask.password { Some(password_from_stdin(svc)?) } else { None };
     let (_, bytes) = cert_bytes(file, "file", svc)?;
     // As the window: the empty password first; the one given only when that leaves the PFX locked
-    // (a PFX with no password opens either way: VERIFYP-N-1).
+    // (a PFX with no password opens either way).
     let mut ins = cert::inspect(&bytes, None);
     if ins.pfx == Pfx::Locked
         && let Some(pw) = password.as_deref()
@@ -3129,7 +3129,7 @@ fn cert_read(file: &OsStr, key: Option<&OsStr>, ask: CertAsk, call: &Call, svc: 
     let chainer = cert::Chainer::new(&ins.entries).ok();
     for e in ins.entries.iter_mut().take(limit).filter(|e| e.kind == Kind::Certificate) {
         // Offline, unless --online: then as the window's Look online (`cert_online`: Windows may
-        // fetch from the addresses the certificate names; LOOSEN row 3).
+        // fetch from the addresses the certificate names).
         e.chain = Some(match &chainer {
             Some(ch) => (svc.chain)(ch, &e.der, ask.online),
             None => Err("Windows could not make a store for the file's certificates".into()),
@@ -3370,7 +3370,7 @@ struct SumsReport {
     files: u64,
     bytes: u64,
     /// Files left out because they are named like the guard's own temporary file (`~` and 12 hex
-    /// digits `.tmp`: what a killed writer can leave behind; VERIFY-N-7).
+    /// digits `.tmp`: what a killed writer can leave behind).
     temp_skipped: u64,
     /// An existing SHA256SUMS was replaced (`--replace`). Absent in a run file from before it.
     #[serde(default)]
@@ -3417,10 +3417,10 @@ fn sums(a: &SumsArgs, svc: &Services, cancel: &AtomicBool, progress: &mut dyn Fn
         let paths = listing.skipped.iter().map(|(rel, _)| capped_path(rel)).collect();
         return Err(with_paths(Failure::refused("Some items could not be listed (links, unreadable folders, names a list cannot spell), so no SHA256SUMS was written.", "skipped").with_path(given), paths));
     }
-    // The guard's own temporary files never go into a list (VERIFY-N-7); every other file must be
+    // The guard's own temporary files never go into a list; every other file must be
     // a plain file on this PC before it is read: a file link or an online-only placeholder in the
     // folder (as its listing says, or the tests' stand-in) is refused, never followed or
-    // downloaded (VERIFY-N-1, N-8); each file is judged by the guard again as it is read.
+    // downloaded; each file is judged by the guard again as it is read.
     let all = listing.files.len();
     let files: Vec<&crate::sums::Listed> = listing.files.iter().filter(|f| !guard_temp(&f.rel)).collect();
     let temp_skipped = (all - files.len()) as u64;
@@ -3441,8 +3441,8 @@ fn sums(a: &SumsArgs, svc: &Services, cancel: &AtomicBool, progress: &mut dyn Fn
     let mut hashed: Vec<(String, guard::Stamp)> = Vec::new();
     let (mut failed, mut moved, mut barred): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
     for f in &files {
-        // Judged by the guard and read in parts through its folder's handle (A-Verify-1); the
-        // stamp of what was read is what the folder is compared with before writing (A-Verify-2).
+        // Judged by the guard and read in parts through its folder's handle; the
+        // stamp of what was read is what the folder is compared with before writing.
         let r = match judge(&f.path, svc) {
             Judged::File(s) => hash_seen(&s, &[Algo::Sha256], None, cancel),
             Judged::Absent => Err(HashError::Changed),
@@ -3480,7 +3480,7 @@ fn sums(a: &SumsArgs, svc: &Services, cancel: &AtomicBool, progress: &mut dyn Fn
         Err(why) => return Err(Failure::new("io", "The folder could not be looked at again, so no SHA256SUMS was written.").with_path(given).with_detail(clean(&why, DETAIL_CAP))),
     }
     let body = crate::sums::render(&lines);
-    // --replace (LOOSEN row 2, the window's confirmed Replace): only the SHA256SUMS seen when sums
+    // --replace (the window's confirmed Replace): only the SHA256SUMS seen when sums
     // began, the same file by identity, is replaced; one gone since is simply not there to replace;
     // one changed or swapped is left alone.
     let replace = match old {
@@ -3495,7 +3495,7 @@ fn sums(a: &SumsArgs, svc: &Services, cancel: &AtomicBool, progress: &mut dyn Fn
     Ok(SumsReport { file: shown(&target), folder: shown(&dir), files: lines.len() as u64, bytes: total_bytes, temp_skipped, replaced: replace })
 }
 
-/// What `sums` judges before any work, also before a background sums starts (VERIFY-N-5): the
+/// What `sums` judges before any work, also before a background sums starts: the
 /// folder through the path rule and there, not online only, no checksum list at its top (one
 /// mechanism: check it instead), and the output rule on its SHA256SUMS (not protected, nothing of
 /// that name there: sums never replaces a file, unless `replace`). The folder, its SHA256SUMS path
@@ -3550,7 +3550,7 @@ fn guard_temp(rel: &str) -> bool {
 /// How many of the hashed files (relative path, and the stamp of what was read: identity, size,
 /// time) the folder no longer holds as they were: changed, gone, another file under the name, or
 /// new beside them. The window's own rule (`changed_since`, private to the window's code), but no
-/// file is opened again by its path (A-Verify-2): the folder is listed once more through the guard
+/// file is opened again by its path: the folder is listed once more through the guard
 /// (`tree`) and each file's entry in that listing compared with the stamp; a file whose identity
 /// Windows cannot give counts as changed.
 fn changed_since(root: &Path, hashed: &[(String, guard::Stamp)], svc: &Services) -> Result<usize, String> {
@@ -3779,7 +3779,7 @@ fn detached(id: String, file: PathBuf, job: Job, svc: &Services) -> Outcome<J> {
         Ok(a) => {
             doc.answer = Some(a.clone());
             // Stopped only when the stop left something unchecked; one that came after the last
-            // file stopped nothing (the window's rule, sweep 2 C33).
+            // file stopped nothing (the window's rule).
             let cut = matches!(a, Answer::Check(r) if r.targets.iter().any(|t| t.verdict().reason == "stopped" || matches!(t, TargetR::List(l) if l.stopped)));
             (if cut { RunState::Stopped } else { RunState::Done }, None)
         }
@@ -3878,7 +3878,7 @@ fn rebuilt_error(doc: &V) -> Option<Option<J>> {
         j.set("state", s);
     }
     // What the error was about (a failed sums names the files it could not read), each field held
-    // to what the writer writes (VERIFY-N-4): a path, Windows' or the engine's words, at most 50
+    // to what the writer writes: a path, Windows' or the engine's words, at most 50
     // paths.
     if let Some(p) = e.get("path") {
         j.set("path", p.as_str().filter(|p| text_ok(p, PATH_CAP))?);
@@ -3898,7 +3898,7 @@ fn not_run_file(p: &Path) -> Failure {
 }
 
 /// A run whose copy is gone (killed, or ended by a crash the panic hook could not mark), settled
-/// (F22, `cli_runs::settle`: only once no copy holds the run's lock): its file rewritten from its
+/// (`cli_runs::settle`: only once no copy holds the run's lock): its file rewritten from its
 /// own typed fields with state failed and error io `ended_unfinished`. None when it could not be.
 fn settle_dead(cfg: &cli_runs::Config, host: &RunHost, id: &str) -> Option<cli_runs::Settle> {
     let rewrite = |rf: &cli_runs::RunFile| -> cli_runs::Settled {

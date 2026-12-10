@@ -33,7 +33,7 @@ impl Source {
     pub fn words(&self) -> String {
         match self {
             Source::Pasted => "the pasted value".into(),
-            // A checksum file's name from outside, only ever shown (VER-1).
+            // A checksum file's name from outside, only ever shown.
             Source::File(p) => crate::minisign::clean(&p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), 200),
             Source::Argument => "the command line".into(),
         }
@@ -126,14 +126,14 @@ impl Facts {
 
     /// The hashing and Windows' check each read the file the path named while they ran (each
     /// made sure of that itself); when those were two different files (it was replaced between
-    /// them, R2-VER-1) or two revisions of one (written in place between them, its id kept:
-    /// SOL-VERIFY-1), neither answer stands: the file changed while it was checked. Both must
+    /// them) or two revisions of one (written in place between them, its id kept),
+    /// neither answer stands: the file changed while it was checked. Both must
     /// name the same size, time and id. Windows saying the name holds another file by the end of
-    /// its check is the same news (R3-VER-2); any other failed check leaves the hashes standing.
+    /// its check is the same news; any other failed check leaves the hashes standing.
     /// Call it whenever either answer arrives.
     pub fn tie(&mut self) {
         // The hashing itself found the file changed (within a pass, or a later pass reading
-        // another revision): no answer of Windows' or a signature's stands beside that (RV-1).
+        // another revision): no answer of Windows' or a signature's stands beside that.
         if matches!(self.hashed, Some(Err(HashError::Changed))) {
             if self.windows.as_ref().is_some_and(|w| !matches!(w, Win::Error(_))) {
                 self.windows = Some(Win::Error(crate::authenticode::CHANGED.into()));
@@ -184,7 +184,7 @@ pub fn compare(f: &Facts) -> Compare {
 /// A checksum file's other lines for this file (of other algorithms, `sums::Found::others`)
 /// checked too: the first whose algorithm is computed and whose value does not match, when the
 /// value compared with is that checksum file's. The caller compares with it instead, so the
-/// answer is "does not match", as the same list checked as a list says (review VERIFY-N-9: a
+/// answer is "does not match", as the same list checked as a list says (a
 /// wrong SHA-256 line beside a right SHA-512 one was "intact", and signed it would have been
 /// verified). None while nothing contradicts.
 pub fn contradicting(f: &Facts, others: &[expected::Entry]) -> Option<Expected> {
@@ -228,7 +228,7 @@ pub fn headline(f: &Facts) -> (Tone, String, String) {
         return (Tone::Danger, "Windows signature invalid".into(), format!("Its code signature{by} fails: {why}."));
     }
     // Nothing turns green while a check that could still turn it red is under way: Windows',
-    // the signature, and the expected value's algorithm (a second pass, audit VEA-3).
+    // the signature, and the expected value's algorithm (a second pass).
     if f.windows.is_none() || f.sig == Sig::Pending || f.hashed.is_none() || cmp == Compare::Pending {
         let detail = match f.progress {
             Some((d, t)) if t > 0 => format!("Reading the file: {} %", d * 100 / t),
@@ -290,7 +290,7 @@ pub fn headline(f: &Facts) -> (Tone, String, String) {
     }
 }
 
-/// Why a checksum file's own signature gives no proof, as a clause (review RVD3): `sig` is what
+/// Why a checksum file's own signature gives no proof, as a clause: `sig` is what
 /// `sums::list_signature` found (None: no signature beside it). The one-file card, `--check` and
 /// the list view all say it in these words.
 pub fn list_sig_why(list: &str, sig: Option<&Outcome>) -> String {
@@ -328,13 +328,13 @@ pub fn list_verdict(list: &str, sig: Option<&Outcome>, weak: usize) -> (Tone, St
     }
 }
 
-/// What the list view says when not every listed file checked out (review RVD2-1: red wins, as
+/// What the list view says when not every listed file checked out (red wins, as
 /// in `--check`, which fails such a list whatever its signature). `matched` of the `listed`
 /// files match; `failed` did not match, are missing, unreadable or refused; `damaged` lines of
 /// the list could not be read; `stopped`: the hashing was stopped before the rest. Danger when
 /// something failed or a line could not be read, neutral for a run that was only stopped. Never
-/// verified. A stopped run never says "the rest did not check out": the rest were not looked at
-/// (review RVD3-1).
+/// verified. A stopped run never says "the rest did not check out": the rest were not looked
+/// at.
 pub fn list_incomplete(list: &str, matched: usize, listed: usize, failed: usize, damaged: usize, stopped: bool) -> (Tone, String) {
     let n = |v: usize| crate::time::group(v as u64);
     let head = if matched == listed {

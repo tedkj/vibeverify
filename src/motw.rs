@@ -54,7 +54,7 @@ pub fn read(file: &Path) -> Result<Option<Mark>, String> {
 /// An address as shown: scheme, host and path. User info, query and fragment are dropped:
 /// pre-signed download links carry live tokens there (`X-Amz-Signature=`, `token=`, `?jwt=`),
 /// and the address is on screen and in `--check` output, which may go to a file or a log
-/// (SEC-Verify-3; the cut VibeRepos makes in `remote.rs`).
+/// (the cut VibeRepos makes in `remote.rs`).
 fn without_secrets(v: &str) -> String {
     let v = v.split(['?', '#']).next().unwrap_or("");
     match v.split_once("://") {

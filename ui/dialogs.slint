@@ -114,7 +114,7 @@ export component ConfirmDialog {
         title: root.title;
         dialog-width: 420px;
         // Its action overwrites (Replace SHA256SUMS): Enter does not press it, only a click or
-        // the focused button does (copy-ux M5).
+        // the focused button does.
         enter-accepts: false;
         opening => { root.opening(); }
         cancelled => { root.cancelled(); }

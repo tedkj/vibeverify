@@ -191,7 +191,7 @@ pub fn text(t: der::Tlv<'_>) -> Result<String, Bad> {
     let b = t.body;
     Ok(match t.tag {
         0x0C => String::from_utf8_lossy(b).into_owned(),
-        // Printable, IA5, Visible, Numeric, Teletex: ASCII as a rule; any other byte as Latin-1.
+        // Printable, IA5String, Visible, Numeric, Teletex: ASCII as a rule; any other byte as Latin-1.
         0x13 | 0x16 | 0x1A | 0x12 | 0x14 => b.iter().map(|&c| c as char).collect(),
         0x1E => {
             if !b.len().is_multiple_of(2) {

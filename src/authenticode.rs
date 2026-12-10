@@ -152,7 +152,7 @@ unsafe fn trust(mut data: windows_sys::Win32::Security::WinTrust::WINTRUST_DATA)
 const PE_OFFSET_CAP: u64 = 64 * 1024;
 
 /// A portable executable (exe, dll, sys...): "MZ" at the start AND "PE\0\0" at the offset the
-/// little-endian u32 at 0x3C names (VERIFY3-N-6: Windows reads a file with "MZ" alone, an MSI so
+/// little-endian u32 at 0x3C names (Windows reads a file with "MZ" alone, an MSI so
 /// named, by path, so it must be held by name). A short file, an offset past the file or past
 /// `PE_OFFSET_CAP`, or a read error: no portable executable (its name is then held).
 pub fn is_pe(file: &std::fs::File) -> bool {
@@ -243,10 +243,10 @@ unsafe fn catalog(path: &Path, file: &std::fs::File) -> Option<(u32, Option<Stri
 }
 
 /// Check `path`'s code signature, and say which revision of which file the answer is for (its
-/// size, time and id: SOL-VERIFY-1). Windows reads the file through the handle opened here
+/// size, time and id). Windows reads the file through the handle opened here
 /// (WINTRUST_FILE_INFO's `hFile`, the catalog's `hMemberFile`; the MSI SIP by path too, see
 /// `open_held`), and the answer holds only when that handle's file is still the one `path` names,
-/// its size and time unchanged (R2-VER-1): else it is an error and no file is named. A portable
+/// its size and time unchanged: else it is an error and no file is named. A portable
 /// executable's handle shares deleting (the person can delete or rename it while it is checked);
 /// every other kind is read by path, so its name is held for the check.
 pub fn check(path: &Path) -> (Verdict, Option<crate::hash::FileStamp>) {
@@ -282,11 +282,11 @@ pub const IN_USE: &str = "the file is in use by another program; check it again 
 /// catalog (.cat) are read through the handle; an MSI and an MSIX package are read by PATH, the
 /// handle ignored. Only the portable executable is trusted with a shared handle (the kinds Windows
 /// reads by path are many and not all measured; a script that is held costs little). So:
-/// - a portable executable is held shared for reading, writing AND deleting (D-Verify-1): the
+/// - a portable executable is held shared for reading, writing AND deleting: the
 ///   person stays free to delete, rename or move it during a long check; the answer is for the
 ///   bytes of the handle, and the look after the check (`still_the_one`) ties it to the name;
-/// - every other kind (an MSI or MSIX installer, a script, anything else) is held as before
-///   (R3-VER-1): opened again by path sharing reading and
+/// - every other kind (an MSI or MSIX installer, a script, anything else) is held as before:
+///   opened again by path sharing reading and
 ///   writing only, the same file as the first handle (by id), so nothing can be renamed over the
 ///   name, nor the file renamed away or deleted, while Windows reads it by that name. Another file
 ///   swapped in under the name and back during the check (a validly signed MSI vouching for an

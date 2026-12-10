@@ -271,7 +271,7 @@ pub fn file_facts_by(reach: &dyn Reach, p: &Path, expected: Option<(Expected, So
     if let Some((e, _)) = &facts.expected {
         algos.push(e.algo);
     }
-    // The checksum file's other lines for this file are checked too (VERIFY-N-9).
+    // The checksum file's other lines for this file are checked too.
     let others: Vec<crate::expected::Entry> = match (&expected, &g.sidecar) {
         (None, Some(f)) => f.others.clone(),
         _ => Vec::new(),
@@ -377,7 +377,7 @@ pub fn check_list(dir: &Path, sums_path: &Path, s: &expected::Sums, keys: &[Key]
     for (n, why) in &s.skipped {
         out.push_str(&format!("  UNREADABLE line {n}: {why}\n"));
     }
-    // Only the first reasons are kept (IN-VibeVerify-1); every such line still fails the check.
+    // Only the first reasons are kept; every such line still fails the check.
     if s.skipped_count > s.skipped.len() {
         out.push_str(&format!("  UNREADABLE and {} more lines\n", s.skipped_count - s.skipped.len()));
     }
@@ -476,7 +476,7 @@ pub struct ListFacts {
 /// left unopened and refused when it says why (the command line's guard; `--check` and the window
 /// refuse none). `cancel` stops the walk and the hashing between files and blocks;
 /// `progress` hears after each file hashed. `online`: go into online-only cloud folders the list
-/// names, as the window does (X15R2BC-3: listing one fetches its listing); without it such a
+/// names, as the window does (listing one fetches its listing); without it such a
 /// folder is not gone into and the files the list names in it are refused as `online_only`
 /// rather than called missing (the command line companion reads nothing that is not on this PC).
 /// `Err`: the folder could not be listed (or the walk was stopped: "Stopped").
@@ -588,7 +588,7 @@ pub fn list_facts(
     } else if f.matched == 0 || f.stopped {
         2
     } else {
-        // The same words as the window's list view (and why a signature did not count, RVD3).
+        // The same words as the window's list view (and why a signature did not count).
         let v = verdict::list_verdict(&crate::minisign::clean(&f.name, 200), f.sig.as_ref(), f.weak);
         let code = if v.0 == Tone::Ok { 0 } else { 3 };
         f.verdict = Some(v);

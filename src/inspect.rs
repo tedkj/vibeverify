@@ -38,7 +38,7 @@ pub struct Gathered {
     /// The Mark of the Web; `Err(why)` when there may be one that could not be read.
     pub mark: Result<Option<motw::Mark>, String>,
     /// The file's drive cannot keep download marks (FAT, exFAT, a share without streams): no
-    /// mark there says nothing (X15WFS-7). False when it can, or when that is not known.
+    /// mark there says nothing. False when it can, or when that is not known.
     pub marks_lost: bool,
 }
 

@@ -123,7 +123,7 @@ pub fn key(rel: &Path) -> String {
 /// The entry for `file` in a checksum file at `sums_path`. A file's own sidecar may hold a bare
 /// hash; a list's names are resolved against its folder. Several entries: the strongest
 /// algorithm. Two different values for one algorithm are no longer skipped as "no answer" (the
-/// search then moved on to another checksum file without a word, VERIFY-R2-2): the first is the
+/// search then moved on to another checksum file without a word): the first is the
 /// entry and the other is among `Found::others`, where it is a mismatch (`verdict::contradicting`).
 pub fn entry_for(file: &Path, sums_path: &Path, sums: &Sums) -> Option<Entry> {
     entry_in(file, sums_path, sums, file.parent().is_some_and(crate::host::case_sensitive))
@@ -140,7 +140,7 @@ pub fn entry_in(file: &Path, sums_path: &Path, sums: &Sums, exact: bool) -> Opti
 /// Every line of a checksum file at `sums_path` that is for `file`: a bare hash in the file's own
 /// sidecar, or a line naming it (relative to the checksum file's folder, case-blind, as Windows
 /// names files; in a case-sensitive folder spelt exactly as the file is, since another file there
-/// may have the name in another case: VERIFY-R2-2). `exact`: the file's folder is case-sensitive
+/// may have the name in another case). `exact`: the file's folder is case-sensitive
 /// (`host::case_sensitive`, or told through the folder's handle).
 fn lines_in<'a>(file: &Path, sums_path: &Path, sums: &'a Sums, exact: bool) -> Vec<&'a Entry> {
     let Some(name) = file.file_name().map(|n| n.to_string_lossy().to_string()) else { return Vec::new() };
@@ -167,7 +167,7 @@ fn lines_in<'a>(file: &Path, sums_path: &Path, sums: &'a Sums, exact: bool) -> V
 
 /// Whether a checksum file's lines give `file` the value `e`: a line for this file's name with
 /// that algorithm and value, and none for it with that algorithm and another value. Bound to the
-/// name, never "the value is in it somewhere" (review RVD2: a list read again may have changed).
+/// name, never "the value is in it somewhere" (a list read again may have changed).
 pub fn gives(file: &Path, sums_path: &Path, sums: &Sums, e: &crate::expected::Expected) -> bool {
     gives_in(file, sums_path, sums, e, file.parent().is_some_and(crate::host::case_sensitive))
 }
@@ -196,7 +196,7 @@ pub fn companion(sums_path: &Path, sums: &Sums) -> Option<(PathBuf, Entry)> {
     let (c, e) = match sums.entries.as_slice() {
         [e] if e.name.is_empty() => {
             // The file's own name, from the checksum file's exact one (never through a lossy
-            // string: a name with a lone surrogate is still that name; sweep 2, C17).
+            // string: a name with a lone surrogate is still that name).
             let base = if name.to_ascii_lowercase().ends_with(".txt") { sums_path.file_stem()? } else { sums_path.file_name()? };
             let stem = Path::new(base).file_stem().filter(|s| *s != base)?;
             (dir.join(stem), e)
@@ -209,7 +209,7 @@ pub fn companion(sums_path: &Path, sums: &Sums) -> Option<(PathBuf, Entry)> {
 
 /// A checksum file found for a file: where, and its line; and its other lines for that file (of
 /// other algorithms): each is checked too, and one that does not match is a mismatch, as the same
-/// list checked as a list says (`verdict::contradicting`; review VERIFY-N-9).
+/// list checked as a list says (`verdict::contradicting`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub path: PathBuf,
@@ -237,7 +237,7 @@ pub fn probe_sums(path: &Path, hint: Option<Algo>) -> Probe {
         Err(why) => return Probe::Unreadable(why),
         Ok(Some(_)) => {}
     }
-    // The look said it is there: an open that fails now is unknown, never "absent" (R2-VER-3).
+    // The look said it is there: an open that fails now is unknown, never "absent".
     let f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => return Probe::Unreadable(crate::host::io_words(&e)),
@@ -298,7 +298,7 @@ pub fn find_expected_with(file: &Path, probe: &dyn Fn(&Path, Option<Algo>) -> Pr
 /// covers. The outcome and the ID of the key it names; None when there is no signature beside it.
 /// A signature there that cannot be gone by (unreadable, not minisign, a list name Unicode cannot
 /// spell, the list no longer giving the value) is `Unsupported` with why, and no key ID, so the
-/// window and `--check` can say why it did not count (review RVD3). Blocking.
+/// window and `--check` can say why it did not count. Blocking.
 pub fn list_signature(list: &Path, keys: &[crate::minisign::Key], still_gives: &dyn Fn(&Sums) -> bool) -> Option<(crate::minisign::Outcome, Option<[u8; 8]>)> {
     use std::io::Read;
     let look = |p: &Path| crate::host::look(p).map(|m| m.is_some());
@@ -350,9 +350,9 @@ pub const FOLDER_SUMS: [&str; 6] = ["SHA256SUMS", "SHA256SUMS.txt", "SHA512SUMS"
 /// The checksum list at a folder's top that names files, if any (window and command lines: moved
 /// here from controller.rs, unchanged, so the command line companion reaches it without the
 /// window's code). One that is there but cannot be read now is an error, never "no list": the
-/// folder would be hashed as one without a list, and Create offered over a list nobody could read
-/// (sweep 2, C23). With no list, the second value says why one that is there was not used (it is
-/// not a checksum file: garbled, too big; R2-VER-6), so the folder is never hashed without it
+/// folder would be hashed as one without a list, and Create offered over a list nobody could read.
+/// With no list, the second value says why one that is there was not used (it is
+/// not a checksum file: garbled, too big), so the folder is never hashed without it
 /// unsaid.
 pub fn folder_sums(dir: &Path) -> Result<(Option<FolderList>, Option<String>), String> {
     folder_sums_with(dir, &probe_sums)
@@ -406,7 +406,7 @@ pub fn list(root: &Path, leave_out: &[String], cancel: &std::sync::atomic::Atomi
 }
 
 /// `list` for checking against `sums`: a folder the checksum file names files in is gone into
-/// even when it is online only (X15R2BC-3). Checking those files reads them anyway, and skipped
+/// even when it is online only. Checking those files reads them anyway, and skipped
 /// they would read "missing" though they are in the folder.
 pub fn list_for(root: &Path, leave_out: &[String], sums: &Sums, cancel: &std::sync::atomic::AtomicBool) -> Result<Listing, String> {
     walk(root, leave_out, &listed_folders(sums), cancel)
@@ -486,8 +486,8 @@ fn walk(root: &Path, leave_out: &[String], listed: &std::collections::HashSet<St
 /// Whether the walk goes into a folder (its attributes, and whether Rust calls it a link), or
 /// why not. A junction or a folder link (a name surrogate, Rust's `is_symlink`) can loop. A cloud
 /// folder whose listing is not on this PC (OneDrive's RECALL_ON_OPEN, or RECALL_ON_DATA_ACCESS)
-/// would be fetched over the network just by listing it, as VibeSpace and VibeRescue never do
-/// (X15WFS-9). Other reparse points (OneDrive's folders that are here) are ordinary folders.
+/// would be fetched over the network just by listing it, as VibeSpace and VibeRescue never do.
+/// Other reparse points (OneDrive's folders that are here) are ordinary folders.
 pub fn into_folder(attrs: u32, symlink: bool) -> Result<(), &'static str> {
     const REPARSE: u32 = 0x400;
     const RECALL_ON_OPEN: u32 = 0x4_0000;
@@ -504,7 +504,7 @@ pub fn into_folder(attrs: u32, symlink: bool) -> Result<(), &'static str> {
 const ONLINE_ONLY: &str = "online only (in the cloud, not on this PC); not gone into, so nothing is downloaded";
 
 /// `into_folder`, for a folder the checksum file names files in (`listed`) or not: an online-only
-/// one it names is gone into all the same (X15R2BC-3); a link never is.
+/// one it names is gone into all the same; a link never is.
 pub fn into_listed_folder(attrs: u32, symlink: bool, listed: bool) -> Result<(), &'static str> {
     match into_folder(attrs, symlink) {
         Err(ONLINE_ONLY) if listed => Ok(()),
@@ -556,7 +556,7 @@ impl Planned {
 /// once per line (both must match).
 pub fn plan(sums: &Sums, listing: &Listing) -> Vec<Planned> {
     // Case-blind, as Windows names files; but a case-sensitive folder can hold two names that
-    // differ only in case (review VERIFY-N-9): every one is kept, a line takes the one spelt
+    // differ only in case: every one is kept, a line takes the one spelt
     // exactly as it is, and a line that fits several and none exactly is refused as ambiguous.
     let mut by_key: std::collections::HashMap<String, Vec<&Listed>> = std::collections::HashMap::new();
     for f in &listing.files {

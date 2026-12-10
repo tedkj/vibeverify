@@ -85,7 +85,7 @@ fn single(text: &str) -> Result<Expected, NotSingle> {
     };
     // Two whole values side by side (one per line, say) are two values, not one long one.
     // A labelled value wrapped across lines (a SHA-512 in two lines of 64) is still that one value.
-    // Joined by a colon, dash or underscore too (`<md5>:<md5>`, audit VEA-8); the `ab:cd:...`
+    // Joined by a colon, dash or underscore too (`<md5>:<md5>`); the `ab:cd:...`
     // fingerprint form has runs of two, no hash's length.
     let h = squeeze(rest);
     let whole = rest.split(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '_')).filter(|w| is_hex(w) && Algo::from_hex_len(w.len()).is_some()).count();
@@ -218,7 +218,7 @@ pub struct Entry {
 pub struct Sums {
     pub entries: Vec<Entry>,
     /// Lines that were neither a checksum, a comment nor blank: (line number, why), the first
-    /// `MAX_SKIPPED` of them; `skipped_count` counts them all (IN-VibeVerify-1: a 64 MiB file of
+    /// `MAX_SKIPPED` of them; `skipped_count` counts them all (a 64 MiB file of
     /// junk lines kept one reason per line, gigabytes).
     pub skipped: Vec<(usize, String)>,
     pub skipped_count: usize,

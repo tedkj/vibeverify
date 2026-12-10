@@ -1,13 +1,13 @@
 //! A small JSON file the app remembers things in (theme, window choices, recent entries).
 //! Missing or garbled means defaults, but a garbled file is never written over: the first write
-//! keeps it aside as `prefs.json.broken` (replacing an older copy; VibeBackup BA-3, audit
-//! VEA-6), and the window says so once it is true (a file that turns garbled while the window
+//! keeps it aside as `prefs.json.broken` (replacing an older copy, as in VibeBackup),
+//! and the window says so once it is true (a file that turns garbled while the window
 //! is open too: `take_garbled`). A file that is there but cannot be read right now is never
 //! overwritten, at exit neither. The window's changes are kept as changes, not as a merged
 //! value: every write reads the file afresh and puts the unwritten changes onto what it read,
 //! so another instance's prefs stay, even when this window started on defaults because the file
-//! could not be read then (`blind`, sweep 2 C43; the family fix of R2-TRACE-1, ported for
-//! R2-VER-4). Writes happen off the UI thread, whole or not at all.
+//! could not be read then (`blind`, the family's fix).
+//! Writes happen off the UI thread, whole or not at all.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -90,11 +90,11 @@ pub fn read<T: DeserializeOwned + Default>(path: &Path) -> std::io::Result<T> {
 }
 
 /// Whole or not at all: a crash mid-write leaves the old file. The temp file is this process's
-/// own, made new (never an existing file: a user's `SHA256SUMS.1234.tmp` is just a file, sweep
-/// 2, C41), so a second instance writing at the same moment cannot write into it, and only
+/// own, made new (never an existing file: a user's `SHA256SUMS.1234.tmp` is just a file),
+/// so a second instance writing at the same moment cannot write into it, and only
 /// what this call made is removed when the write fails. It is on the disk (`sync_all`,
 /// FlushFileBuffers) before it takes the name, so a power cut right after cannot leave the name
-/// on zeros (FS10). std's rename replaces with POSIX semantics on NTFS: a reader holding the file
+/// on zeros. std's rename replaces with POSIX semantics on NTFS: a reader holding the file
 /// open does not block it, where MoveFileExW is refused. The new file takes the folder's
 /// attributes and ACL, as before.
 pub fn write_atomic(path: &Path, body: &[u8]) -> std::io::Result<()> {
@@ -257,7 +257,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     /// written one is in the file it read (it holds the store's write, so no write lands
     /// between), every unwritten one is put on, and the count is taken under the changes' lock
     /// while they are put on. The prefs writer tells the window that number, and the window puts
-    /// on again exactly its own changes numbered above it (R2-VER-4): none twice, none skipped.
+    /// on again exactly its own changes numbered above it: none twice, none skipped.
     pub fn sight_counted(&self) -> Option<(T, u64)> {
         if !self.blind() {
             return None;

@@ -204,7 +204,7 @@ pub struct Hashed {
     pub bytes: u64,
     /// The file's modification time when it was read (two passes of one file agree on it).
     pub modified: Option<SystemTime>,
-    /// The file the bytes came from, and the path named at the end (R2-VER-1); None only in
+    /// The file the bytes came from, and the path named at the end; None only in
     /// values made up by tests.
     pub id: Option<crate::host::FileId>,
 }
@@ -222,7 +222,7 @@ impl Hashed {
 
 /// Which revision of a file a check read: its size and modified time through the check's own
 /// handle, and the file. Two checks of one file (the hashes and Windows') describe the same
-/// bytes only when these agree: an edit in place keeps the id (SOL-VERIFY-1).
+/// bytes only when these agree: an edit in place keeps the id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
     pub bytes: u64,
@@ -234,7 +234,7 @@ pub fn stamp(m: &std::fs::Metadata) -> (u64, Option<SystemTime>) {
     (m.len(), m.modified().ok())
 }
 
-/// Before anything is said about what `file` read (R2-VER-1): its size and time, through the
+/// Before anything is said about what `file` read: its size and time, through the
 /// handle, are still `before`'s, and `path` still names that same file (same volume serial and
 /// file id; a file renamed over the path while it was read, or written through another name, is
 /// not the one the bytes came from). Windows not saying which file it is gives no answer either.

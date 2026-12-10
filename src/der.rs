@@ -411,7 +411,7 @@ pub enum Secret {
     Ec { curve: String, point: Option<Vec<u8>>, d: Zeroizing<Vec<u8>> },
     /// Ed25519: the 32-byte seed, on the heap from its first byte (the repo's wiped-buffer idiom,
     /// as RSA's primes and EC's scalar), so a move of the key copies a pointer, and its one buffer
-    /// is wiped on drop (RINF-6). Lent by reference, never by value.
+    /// is wiped on drop. Lent by reference, never by value.
     Ed25519 { seed: Zeroizing<Vec<u8>> },
     /// An algorithm VibeVerify does not read keys of (its OID).
     Unknown { alg: String },
@@ -468,7 +468,7 @@ pub fn pkcs8(der: &[u8]) -> Result<PrivateKey, Bad> {
                 return Err("an Ed25519 key that is not 32 bytes");
             }
             // Decoded straight into the heap buffer that is wiped on drop, never into a plain array
-            // or an inline one that moves leave copies of (SEC-Verify-2, RINF-6).
+            // or an inline one that moves leave copies of).
             Secret::Ed25519 { seed: Zeroizing::new(bytes.to_vec()) }
         }
         _ => Secret::Unknown { alg: oid },

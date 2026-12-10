@@ -88,7 +88,7 @@ pub fn id_text(id: &[u8; 8]) -> String {
 /// Characters that change how text around them reads without showing themselves: control
 /// characters, bidirectional overrides, isolates and marks, zero-width spaces and line
 /// separators, the BOM, the soft hyphen and the Unicode tag characters (U+E0000..U+E007F): the
-/// template's set (VibeTemplate's `text.rs`, IN-VibeVerify-2). The joiners U+200C
+/// template's set (VibeTemplate's `text.rs`). The joiners U+200C
 /// (ZWNJ) and U+200D (ZWJ) are not among them: emoji sequences and Persian, Arabic and Indic
 /// names need them (family rule, 2026-10-20).
 pub fn invisible(c: char) -> bool {
@@ -347,7 +347,7 @@ impl Prepared {
         let comment = self.sig.trusted_comment();
         let file = field(comment, "file");
         // Case-blind: the list is found by a name VibeVerify probes or is given (`SHA256SUMS.txt`),
-        // which Windows opens whatever the case on disk (`sha256sums.txt`; review RVD4). Only for
+        // which Windows opens whatever the case on disk (`sha256sums.txt`). Only for
         // a list: a file's own signature names it exactly (`conclude`).
         match file {
             Some(f) if f.to_lowercase() == list_name.to_lowercase() => {}

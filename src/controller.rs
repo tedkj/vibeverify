@@ -60,7 +60,7 @@ pub type Fetcher<A, R> = Arc<dyn Fn(&A) -> R + Send + Sync>;
 /// How often the window looks whether a running check has its answer.
 const CHECK_POLL_MS: u64 = 50;
 
-/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE, review RAB-3):
+/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE):
 /// past it the answer is `TimedOut`, whatever the site or a proxy is doing, and the thread is
 /// left to end by itself (the real fetcher's read loop stops at the same deadline, and WinHTTP's
 /// own timeouts bound each step); its late answer goes nowhere.
@@ -136,7 +136,7 @@ fn by_key(o: &Outcome) -> bool {
 
 /// Whether a hash or a signature for `p` lies beside it (`<file>.sha256`, `<file>.minisig`, a
 /// SHA256SUMS that names it...), or one is there that could not be read: a certificate file with
-/// one is checked as a download, as `--check` does (R-ADD-VERIFY-1). Blocking: on a worker.
+/// one is checked as a download, as `--check` does. Blocking: on a worker.
 fn companion(p: &Path) -> bool {
     let (found, unread) = sums::find_expected(p);
     found.is_some() || unread.is_some() || minisign::signature_files(p).iter().any(|s| !matches!(crate::host::look(s), Ok(None)))
@@ -208,7 +208,7 @@ impl One {
     }
 
     /// Compared with the checksum file beside it: its other lines for this file count too, and one
-    /// that does not match is what it is compared with (`verdict::contradicting`, VERIFY-N-9).
+    /// that does not match is what it is compared with (`verdict::contradicting`).
     /// Once their algorithms are computed (the first pass hashes them).
     fn settle_lines(&mut self) {
         let Some(f) = self.gathered.as_ref().and_then(|g| g.sidecar.clone()) else { return };
@@ -293,10 +293,10 @@ struct List {
 type ListSig = Option<(Outcome, Option<[u8; 8]>)>;
 
 impl List {
-    /// What the rows that match their checksum file prove, in `--check`'s words (review RVD1):
+    /// What the rows that match their checksum file prove, in `--check`'s words:
     /// green only when the list's own signature checks out with a known key and no match is by
-    /// MD5 or SHA-1; a signature that does not check out is danger. Red wins, as in `--check`
-    /// (review RVD2-1): a listed file that does not match, is missing, unreadable or refused, or
+    /// MD5 or SHA-1; a signature that does not check out is danger. Red wins, as in `--check`:
+    /// a listed file that does not match, is missing, unreadable or refused, or
     /// a line of the list that could not be read, is danger; a run stopped short is neutral;
     /// neither is ever green, signed or not. None while the files are hashed or there is nothing
     /// to say (no list, no match).
@@ -360,7 +360,7 @@ struct CertState {
     /// The file's certificates in one store, made once per read; why not, when it could not be.
     chainer: Result<Arc<cert::Chainer>, String>,
     /// Private keys that are in files dropped on it or picked, and were not read (said in the
-    /// key line: "matches nothing" is not known with them, R-ADD-VERIFY-4).
+    /// key line: "matches nothing" is not known with them).
     unread: Vec<String>,
     took: Option<Duration>,
 }
@@ -450,7 +450,7 @@ fn item_title(e: &cert::Entry) -> String {
 }
 
 /// The rows of IN THE FILE (title, detail, tone), made once per read on the worker (a bundle of
-/// thousands is listed without the window's thread building them again, R-ADD-VERIFY-3); none
+/// thousands is listed without the window's thread building them again); none
 /// for a file of one.
 fn cert_items(entries: &[cert::Entry], now: i64) -> Vec<(String, String, Tone)> {
     use crate::cert::Kind;
@@ -656,7 +656,7 @@ fn cert_shown(c: &CertState, now: i64, full: bool) -> CertShown {
             Err(why) => (Vec::new(), format!("Not built: {}", minisign::clean(why, 300)), Tone::Warn, false),
         });
     } else if e.kind == Kind::Certificate {
-        // Built on demand for the one shown (R-ADD-VERIFY-3).
+        // Built on demand for the one shown.
         s.chain = Some((Vec::new(), "Building the chain…".into(), Tone::Busy, false));
     }
     let (kt, kw) = cert::key_words_for(&ins.entries, &keys, c.shown, &unread);
@@ -699,7 +699,7 @@ fn cert_text(c: &CertState, s: &CertShown) -> String {
 
 /// The status line's right side: where the work happens, and that nothing is uploaded (it was
 /// About's line; About's Network fact says when the app goes online). After Look online, for
-/// that file, it says so (R-ADD-VERIFY-2).
+/// that file, it says so.
 fn status_right(st: &State) -> &'static str {
     let looked = st.view == View::Cert && st.cert.as_ref().is_some_and(|c| st.looked_online.as_ref() == Some(&c.path));
     if looked { "Looked online for missing issuers" } else { "Everything happens on this computer: nothing is uploaded" }
@@ -737,7 +737,7 @@ enum Msg {
     /// A chain built (on demand, or `online` with Look online) for entry `index` of read `seq`.
     CertChain { epoch: u64, seq: u64, index: usize, online: bool, result: Result<cert::Chain, String> },
     /// What was dropped on the certificate is no file (a folder named `certs.pem`): it opens
-    /// as anything dropped does (R-ADD-VERIFY-6).
+    /// as anything dropped does.
     NotForCert { seq: u64, path: PathBuf },
 }
 
@@ -781,7 +781,7 @@ struct State {
     /// How many prefs changes this window has made (each numbered by it, from 1).
     prefs_sent: u64,
     /// Started blind: the changes made until the prefs thread hands the file over (`PrefsRead`),
-    /// so those made after its read are put on again (R2-VER-4). None once read, or never blind.
+    /// so those made after its read are put on again. None once read, or never blind.
     prefs_unread: Option<Vec<(u64, PrefsChange)>>,
     writing: bool,
     /// What was opened last (Check again opens it again).
@@ -798,8 +798,8 @@ struct State {
     cert_jobs: u64,
     /// A file dropped on the certificate, or picked to match, being read (its number).
     cert_side: Option<u64>,
-    /// The certificate file Look online was used for: the status line says so while it is shown
-    /// (R-ADD-VERIFY-2).
+    /// The certificate file Look online was used for: the status line says so while it
+    /// is shown.
     looked_online: Option<PathBuf>,
     /// The install check: its number (an answer for another one does nothing), and while it
     /// runs, where its answer comes from.
@@ -811,7 +811,7 @@ pub struct App {
     ui: Weak<AppWindow>,
     st: RefCell<State>,
     rows_model: Rc<VecModel<ListRow>>,
-    /// IN THE FILE's rows: set once per read, a click changes two rows (R-ADD-VERIFY-3).
+    /// IN THE FILE's rows: set once per read, a click changes two rows.
     cert_rows: Rc<VecModel<CertItem>>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -854,9 +854,9 @@ const PREFS_FINISH: Duration = Duration::from_secs(2);
 /// garbled or missing; nothing while the file cannot be read). Started blind (prefs.json there
 /// but unreadable): the file is tried again every 2 s and at every wake, and once it reads, the
 /// window is handed what it holds with this window's changes on it, and exactly how many of them
-/// that counts (`Store::sight_counted`, counted from this thread's start; R2-VER-4: a change made
+/// that counts (`Store::sight_counted`, counted from this thread's start; a change made
 /// after that is put on again by the window). A garbled file kept aside and replaced is told
-/// then (C44, R2-TRACE-3). Once the store is stopped (`finish_prefs_of` gave up) it writes
+/// then. Once the store is stopped (`finish_prefs_of` gave up) it writes
 /// nothing more and ends.
 fn prefs_writer(store: prefs::Store<Prefs>, pending: Arc<std::sync::atomic::AtomicUsize>, tell: impl Fn(Msg) + Send + 'static) -> Sender<()> {
     let (tx, rx) = channel::<()>();
@@ -910,7 +910,7 @@ fn prefs_writer(store: prefs::Store<Prefs>, pending: Arc<std::sync::atomic::Atom
 /// At exit (and in tests): let the prefs writer take every change waiting (at most `limit`), then
 /// write what is unwritten onto the file as it is now, on a thread of its own, waited for at most
 /// `limit` too: a prefs file on a share that stopped answering never holds the window's thread
-/// for good (VibePing PING-8, review X15CON-4). A file that still cannot be read gets nothing (the
+/// for good. A file that still cannot be read gets nothing (the
 /// change is lost, the other instance's prefs are not). When either wait gives up, the store is
 /// stopped (`Store::stop`): after this returns, the only write that can still land is one already
 /// inside `write_atomic` at that moment (whole or not at all; the folder made if missing, so a
@@ -973,7 +973,7 @@ impl App {
         let (tx, rx) = channel();
         let prefs = deps.prefs.load();
         // Read before the prefs thread starts: once it runs it may read the file and end the
-        // blind start before the window's state is made (R2-VER-4: the changes made until its
+        // blind start before the window's state is made (the changes made until its
         // `PrefsRead` are kept from the very start).
         let blind = deps.prefs.blind();
         let prefs_pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1207,7 +1207,7 @@ impl App {
                     }
                 }
                 self.push_list(true);
-                // A key added while the files were hashed (review RVD2-2).
+                // A key added while the files were hashed.
                 if self.list_sig_key_known_now() {
                     self.recheck_list_sig();
                 }
@@ -1245,7 +1245,7 @@ impl App {
                 self.push_all();
                 self.push_keys();
                 // A key it held may be the one a signature was made with: the file's own, the
-                // list view's checksum file's, or the card's checksum file's (review RVD2-2).
+                // list view's checksum file's, or the card's checksum file's.
                 if self.list_sig_key_known_now() {
                     self.recheck_list_sig();
                 }
@@ -1368,7 +1368,7 @@ impl App {
             }
             // A certificate file with nothing to compare it with: the certificate view. With a
             // value (pasted first, the command line's, a checksum file's, one beside it or a
-            // signature beside it) it is hashed as before, as `--check` does (R-ADD-VERIFY-1).
+            // signature beside it) it is hashed as before, as `--check` does.
             Ok(Opened::One(p, None, false)) if expected.is_none() && self.st.borrow().pre.is_empty() && p.file_name().is_some_and(cert::is_cert_name) => {
                 self.start_cert(p);
             }
@@ -1433,7 +1433,7 @@ impl App {
             send(Msg::Gathered { epoch, result: g, list_sig });
             let Some(g) = ok else { return };
             // The checksum file's algorithm is computed in this same pass, and its other lines'
-            // for this file (VERIFY-N-9).
+            // for this file.
             let mut algos = want;
             if let Some(f) = &g.sidecar {
                 algos.push(f.entry.algo);
@@ -1871,7 +1871,7 @@ impl App {
     }
 
     /// The list's signature was checked without the key it names, and that key is known now
-    /// (added while the files were hashed, or read late from prefs.json; review RVD2-2).
+    /// (added while the files were hashed, or read late from prefs.json).
     fn list_sig_key_known_now(&self) -> bool {
         let st = self.st.borrow();
         let keys = st.prefs.keys(&self.vibeware);
@@ -1880,7 +1880,7 @@ impl App {
 
     /// The list's own signature again, over its lines read again (a key was added that it names).
     /// Not while the files are hashed or it is being checked: the hashing's end (`Msg::ListDone`)
-    /// and the answer (`list_sig`) each look again for a key known since (review RVD2-2).
+    /// and the answer (`list_sig`) each look again for a key known since.
     fn recheck_list_sig(self: &Rc<Self>) {
         let job = {
             let mut st = self.st.borrow_mut();
@@ -2129,7 +2129,7 @@ impl App {
     }
 
     /// Ctrl+V on a certificate: a hash pasted is what the file is compared with, so it is hashed
-    /// with it as Expected, as Ctrl+V does in the empty window (R-ADD-VERIFY-7); anything else
+    /// with it as Expected, as Ctrl+V does in the empty window; anything else
     /// is said.
     fn paste_on_cert(self: &Rc<Self>) {
         let Some(name) = self.st.borrow().cert.as_ref().and_then(|c| c.path.file_name()).map(|n| n.to_string_lossy().to_string()) else { return };
@@ -2255,7 +2255,7 @@ impl App {
             }
             Err(e) if purpose == CertFor::Key => self.toast(format!("Could not open {name}: {e}"), ToastKind::Error),
             // Dropped, with a hash or a signature beside it: checked as a download, as when it is
-            // dropped on the empty window (R-ADD-VERIFY-1).
+            // dropped on the empty window.
             _ if companion => {
                 let epoch = self.begin();
                 self.st.borrow_mut().source = vec![path.clone()];
@@ -2342,7 +2342,7 @@ impl App {
     }
 
     /// A row clicked: that entry shown; its chain built on a worker if it has none yet (one
-    /// store per file, R-ADD-VERIFY-3). Two rows change, not the list.
+    /// store per file). Two rows change, not the list.
     fn cert_select(self: &Rc<Self>, i: usize) {
         let job = {
             let mut st = self.st.borrow_mut();
@@ -2429,7 +2429,7 @@ impl App {
             let Ok(ch) = c.chainer.clone() else { return };
             c.online = Some(index);
             let path = c.path.clone();
-            // Said in the status line from now on, for this file (R-ADD-VERIFY-2).
+            // Said in the status line from now on, for this file.
             st.looked_online = Some(path);
             (epoch, st.cert.as_ref().map(|c| c.seq).unwrap_or_default(), index, der, ch)
         };
@@ -2469,7 +2469,7 @@ impl App {
     fn push_cert(&self) {
         let Some(ui) = self.ui() else { return };
         let st = self.st.borrow();
-        // Typed but never sent, a password lives only while its field is shown (SEC-Verify-1):
+        // Typed but never sent, a password lives only while its field is shown:
         // it goes when the view is left, when the field hides, and so with its file, since every
         // file opened is first "Reading…", with no field.
         let Some(c) = st.cert.as_ref().filter(|_| st.view == View::Cert) else {
@@ -2561,13 +2561,13 @@ impl App {
         };
         ui.set_key_error(err.unwrap_or_default().into());
         self.push_keys();
-        // The key the list view's checksum file was signed with: its signature again (RVD1).
+        // The key the list view's checksum file was signed with: its signature again.
         let view_by_it = added.is_some() && self.st.borrow().list.as_ref().is_some_and(|l| matches!(&l.sig, Some(Some((Outcome::UnknownKey { .. }, id))) if *id == added));
         if view_by_it {
             self.recheck_list_sig();
         }
         // The key the open file's checksum file was signed with: the file is checked again, so
-        // the card upgrades without being asked (review RVD3).
+        // the card upgrades without being asked.
         let list_by_it = added.is_some() && self.st.borrow().one.as_ref().is_some_and(|o| o.list_key == added && matches!(o.facts.list_sig, Some(Outcome::UnknownKey { .. })));
         if list_by_it && self.st.borrow().view == View::One {
             self.again();
@@ -2595,7 +2595,7 @@ impl App {
                     o.facts.list_sig = Some(Outcome::UnknownKey { id: k.id_text() });
                 }
             }
-            // The list view's checksum file too: no green left standing (RVD1).
+            // The list view's checksum file too: no green left standing.
             if let Some(Some(Some((s, Some(id))))) = st.list.as_mut().map(|l| l.sig.as_mut())
                 && *id == k.id
                 && by_key(s)
@@ -2664,7 +2664,7 @@ impl App {
         let send = self.send();
         std::thread::spawn(move || {
             // What was hashed is a plan, not a fact: the folder is looked at again right before
-            // the list is written (sweep 2, C31).
+            // the list is written.
             let changed = match changed_since(&root, &hashed) {
                 Ok(0) => None,
                 Ok(n) => Some(format!("{} changed since the hashing (Check again first)", plural(n, "file", "files"))),
@@ -2676,7 +2676,7 @@ impl App {
             }
             // Whether one is there is asked here, not on the window's thread (a share may hang).
             // Only "not there, and the folder answers" writes without the question; a look that
-            // failed otherwise writes nothing (R2-VER-2).
+            // failed otherwise writes nothing.
             if !replace {
                 match sums_there(&target, std::fs::metadata(&target)) {
                     Ok(false) => {}
@@ -2960,7 +2960,7 @@ impl App {
         if !l.skipped.is_empty() {
             parts.push(format!("{} skipped", plural(l.skipped.len(), "item", "items")));
         }
-        // Said for as long as the list is shown, not only by a toast (sweep 2, C25).
+        // Said for as long as the list is shown, not only by a toast.
         if l.damaged > 0 {
             let sname = l.sums.as_ref().and_then(|s| s.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             parts.push(minisign::clean(&format!("{} of {sname} could not be read", plural(l.damaged, "line", "lines")), 200));
@@ -2995,7 +2995,7 @@ impl App {
         let installed = true;
         std::thread::spawn(move || {
             let local = inspect(&installed);
-            // The exe updated or replaced under this one while it ran: nothing to compare (FED3).
+            // The exe updated or replaced under this one while it ran: nothing to compare.
             let rows = if local.replaced {
                 crate::check::replaced_rows(&release, &local)
             } else {
@@ -3177,7 +3177,7 @@ impl App {
 /// longer holds as they were: changed, gone, another file under the name, or new beside them.
 /// Each is opened again by its path, never judged by its directory entry (which stays stale
 /// for a file written through a hard link elsewhere); a file whose id Windows cannot give
-/// counts as changed (R2-VER-1). Blocking: on the writing thread.
+/// counts as changed. Blocking: on the writing thread.
 fn changed_since(root: &Path, hashed: &[(String, Option<Stamp>)]) -> Result<usize, String> {
     let now = sums::list(root, &sums::own_files("SHA256SUMS"), &AtomicBool::new(false))?;
     if !now.skipped.is_empty() {
@@ -3199,7 +3199,7 @@ fn changed_since(root: &Path, hashed: &[(String, Option<Stamp>)]) -> Result<usiz
 
 /// Whether SHA256SUMS is there, from the writing thread's look at it: `Ok(false)` only when it
 /// is not there and its folder answers; a look that failed otherwise is no answer, and nothing
-/// is written over a list nobody could look at (R2-VER-2).
+/// is written over a list nobody could look at.
 fn sums_there(target: &Path, look: std::io::Result<std::fs::Metadata>) -> Result<bool, String> {
     match look {
         Ok(_) => Ok(true),
@@ -3209,7 +3209,7 @@ fn sums_there(target: &Path, look: std::io::Result<std::fs::Metadata>) -> Result
 }
 
 /// The list's hashing has ended; `stopped`: Stop was pressed. A Stop that came after the last
-/// file was hashed stopped nothing: the list is finished, not "stopped" (sweep 2, C33).
+/// file was hashed stopped nothing: the list is finished, not "stopped".
 fn finish_list(l: &mut List, stopped: bool) {
     l.running = false;
     l.took = Some(l.started.elapsed());
@@ -3223,7 +3223,7 @@ fn finish_list(l: &mut List, stopped: bool) {
     }
 }
 
-/// A row as the table shows it; a match is green only when the list is `verified` (RVD1).
+/// A row as the table shows it; a match is green only when the list is `verified`.
 fn row_ui(r: &Row, head: Algo, verified: bool) -> ListRow {
     let (status, t, note) = match &r.state {
         RowState::Queued => ("queued".to_string(), 0, String::new()),
@@ -3366,7 +3366,7 @@ fn from_lines(g: Option<&Gathered>) -> (String, String) {
             }
         }
         // A FAT or exFAT stick, or a share without streams, cannot keep a mark at all: no mark
-        // there says nothing about where the file came from (X15WFS-7).
+        // there says nothing about where the file came from.
         Ok(None) if g.marks_lost => ("This drive cannot keep download marks, so where the file came from is not known".into(), String::new()),
         Ok(None) => ("No download mark (it was not downloaded by a browser, or the mark was removed)".into(), String::new()),
     }

@@ -102,11 +102,11 @@ pub struct Inspected {
     /// What was not read, and why (damaged blocks, encrypted keys, other blocks...).
     pub notes: Vec<String>,
     /// The notes about private keys that are there but were not read (encrypted, damaged): a
-    /// key that was read and matches nothing may not be the only one (R-ADD-VERIFY-4).
+    /// key that was read and matches nothing may not be the only one.
     pub keys_not_read: Vec<String>,
     pub pfx: Pfx,
     /// The PFX was refused as "bad data", not as a wrong password: without a MAC Windows cannot
-    /// tell a wrong password from damage (R-ADD-VERIFY-5).
+    /// tell a wrong password from damage.
     pub pfx_unsure: bool,
 }
 
@@ -368,7 +368,7 @@ fn read_pfx(out: &mut Inspected, bytes: &[u8], password: Option<&str>) {
     if store.is_null() {
         let (code, words) = last_error();
         // Bad Data: a PFX without a MAC passes the password check whatever the password, and its
-        // import then fails; a wrong password and damage look the same (R-ADD-VERIFY-5).
+        // import then fails; a wrong password and damage look the same.
         let bad_data = code == windows_sys::Win32::Foundation::NTE_BAD_DATA as u32;
         if code == windows_sys::Win32::Foundation::ERROR_INVALID_PASSWORD || bad_data {
             out.pfx = if password.is_some() { Pfx::WrongPassword } else { Pfx::Locked };
@@ -523,7 +523,7 @@ pub fn public_of(k: &PrivateKey) -> Result<PubKey, String> {
             Ok(PubKey::Ec { curve: curve.clone(), point: pt.clone() })
         }
         Secret::Ed25519 { seed } => {
-            // Borrowed as the array the key takes, never copied out (RINF-6).
+            // Borrowed as the array the key takes, never copied out.
             let seed: &[u8; 32] = seed.as_slice().try_into().map_err(|_| "an Ed25519 key that is not 32 bytes".to_string())?;
             Ok(PubKey::Ed25519(ed25519_dalek::SigningKey::from_bytes(seed).verifying_key().to_bytes()))
         }
@@ -597,7 +597,7 @@ pub mod trust {
 
 /// The file's certificates in one memory store, made once per file: every chain of the file is
 /// built against it (a fresh store of every certificate for each chain cost seconds for a bundle
-/// of thousands, R-ADD-VERIFY-3). Store functions are thread-safe, so workers share it.
+/// of thousands). Store functions are thread-safe, so workers share it.
 pub struct Chainer {
     /// The HCERTSTORE, as an address (closed once, on drop).
     store: usize,
@@ -834,7 +834,7 @@ pub fn worse(a: Tone, b: Tone) -> Tone {
 }
 
 /// The key line for an entry: tone and words. `unread`: private keys that are there but were not
-/// read (encrypted, damaged); with one, "matches nothing" is not known (R-ADD-VERIFY-4).
+/// read (encrypted, damaged); with one, "matches nothing" is not known.
 pub fn key_words_for(entries: &[Entry], keys: &[KeyFound], i: usize, unread: &[String]) -> (Tone, String) {
     let what = |k: usize| keys.get(k).map(|k| format!("{}, {}", k.what, k.source)).unwrap_or_default();
     let noun = match entries.get(i).map(|e| e.kind) {
