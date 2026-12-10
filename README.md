@@ -153,8 +153,7 @@ built-in key alone and say so, and `sums` never writes into those folders (`own_
 Get the installer from [Releases](https://github.com/tedkj/vibeverify/releases) or from
 [getvibeware.com](https://getvibeware.com). It installs for your user only, without admin rights.
 The installer, VibeVerify.exe, VibeVerify-cli.exe and the uninstaller are code signed by "Open
-Source Developer Ted Kenneth Johansen" (right-click the file, Properties, Digital Signatures). The
-certificate is new, so Windows SmartScreen may still warn before it runs. Compare the installer's
+Source Developer Ted Kenneth Johansen" (right-click the file, Properties, Digital Signatures). Compare the installer's
 SHA-256 with the one in `SHA256SUMS.txt` on the release page (or drop it on VibeVerify, once you
 have it):
 
