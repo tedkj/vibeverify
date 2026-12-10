@@ -291,7 +291,7 @@ const KEYS: Cmd = Cmd {
         Opt::flag("--stdin", "add: read the key from standard input instead: the RW line, or a whole minisign.pub (its untrusted comment line and the key line), at most 4 KB."),
     ],
     examples: &["keys", "keys add \"Example Publisher\" --key RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3", "keys remove E7620F1842B4E81F"],
-    result: "keys: summary, keys [ { name, key_id, builtin, usable (false: a saved key that does not read as one; it is not used) } ], keys_total, more, keys_unreadable (true: prefs.json is there but could not be read or is garbled, or VibeVerify's own folders are not on this PC, so the person's keys are not known: only the built-in key is listed). keys add and keys remove: summary (naming the key and its id), key { name, key_id } (the key now trusted, or no longer trusted), keys_total (the keys trusted now, the built-in one included). Refused: the built-in key (builtin), a key already trusted (already_trusted, the key id in detail), text that is not a minisign public key (bad_key, the window's words in detail), no key given (usage), a key id not in the list (not_found), prefs.json there but unreadable or garbled (prefs_unreadable: it is never written over), VibeVerify's own folders not on this PC (profile_off_pc), or a window or another command saving the settings at that moment (busy: nothing changed).",
+    result: "keys: summary, keys [ { name, key_id, builtin, usable (false: a saved key that does not read as one; it is not used) } ], keys_total, more, keys_unreadable (true: prefs.json is there but could not be read or is garbled, or VibeVerify's own folders are not on this PC, or a portable copy's VibeVerify-data is a link, so the person's keys are not known: only the built-in key is listed). keys add and keys remove: summary (naming the key and its id), key { name, key_id } (the key now trusted, or no longer trusted), keys_total (the keys trusted now, the built-in one included). Refused: the built-in key (builtin), a key already trusted (already_trusted, the key id in detail), text that is not a minisign public key (bad_key, the window's words in detail), no key given (usage), a key id not in the list (not_found), prefs.json there but unreadable or garbled (prefs_unreadable: it is never written over), VibeVerify's own folders not on this PC (profile_off_pc), or a window or another command saving the settings at that moment (busy: nothing changed).",
     notes: &[
         "keys add changes the trust every later verified rests on, as the window's Keys… does: the key comes only from --key or standard input, never from a file beside a download or inside a list, and the answer names its id so the caller can see exactly what became trusted. A key taken from the same page as a download proves only that the page's publisher signed it.",
         "The list is saved in the window's prefs.json the window's way: read afresh, the one change made, written whole or not at all. A window that is open shows the change when it is opened again.",
@@ -888,10 +888,18 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
     // A fresh portable copy whose window never ran has no VibeVerify-data yet: it is made right
     // before the first write (a change of the keys, a background run's files). A failure is left
     // to the writer, which then refuses in its own words (a write-protected stick).
-    if matches!(&l, Line::Keys(KeysLine::Add { .. } | KeysLine::Remove { .. }) | Line::Start(..) | Line::Detached { .. })
-        && let Some(dir) = &svc.portable
+    // A link at that name is refused for every command that needs VibeVerify's own folders: the
+    // shared library would go through it (check and keys list then trust the built-in key alone,
+    // `trusted`).
+    if let Some(dir) = &svc.portable
+        && needs_own(&l)
     {
-        let _ = crate::portable::make_data_root(dir);
+        if matches!(&l, Line::Keys(KeysLine::Add { .. } | KeysLine::Remove { .. }) | Line::Start(..) | Line::Detached { .. }) {
+            let _ = crate::portable::make_data_root(dir);
+        }
+        if crate::portable::data_root_is_link(dir) {
+            return Outcome::fail(Failure::refused("VibeVerify-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link").with_path(&dir.join(crate::portable::DATA)));
+        }
     }
     let r = match l {
         // core answers help and version itself.
@@ -1096,7 +1104,9 @@ fn trusted(svc: &Services) -> Trusted {
     let vibeware = Key::vibeware();
     // VibeVerify's own folder off this PC (a profile kept on a server) is never opened: the
     // built-in key alone, said.
-    if !guard::on_this_pc(&svc.paths.config) {
+    // A portable copy's VibeVerify-data that is a link is never read through either: keys planted
+    // where it leads are not trusted.
+    if !guard::on_this_pc(&svc.paths.config) || svc.portable.as_deref().is_some_and(crate::portable::data_root_is_link) {
         return Trusted { prefs: crate::Prefs::default(), keys: vec![vibeware], unreadable: true };
     }
     let path = svc.paths.config.join("prefs.json");

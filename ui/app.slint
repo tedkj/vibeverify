@@ -49,7 +49,8 @@ component Badge inherits Rectangle {
     TipArea { tooltip: root.tooltip; }
 }
 
-component EmptyView inherits Rectangle {    in property <string> pre-text;
+component EmptyView inherits Rectangle {
+    in property <string> pre-text;
     in property <int> pre-seq;
     in property <string> pre-status;
     in property <int> pre-tone;
@@ -157,6 +158,10 @@ export component AppWindow inherits Window {
     // The width from which the bar has room for the Portable chip, by the buttons the view shows
     // (measured at the minimum width: a certificate opened from a list shows the most).
     property <length> chip-from: root.view == 3 && root.can-back ? 910px : root.view == 3 || root.can-back ? 790px : 0px;
+    // A certificate opened from a list holds the most buttons: below the width where they all fit
+    // with their words, Hash this file and Check again show their icons alone (their tips and
+    // names stay), so the bar fits down to the minimum width.
+    property <bool> compact: root.view == 3 && root.can-back && bar.width < 910px;
     in property <[CheckRow]> check-rows;
     in property <bool> checking;
     in property <bool> checked;
@@ -348,11 +353,11 @@ export component AppWindow inherits Window {
                     }
                     if root.view == 3: VerticalLayout {
                         alignment: center;
-                        Button { text: "Hash this file"; icon: AppIcons.digest; kind: ButtonKind.ghost; tooltip: "Check it as a download: its hashes, signatures and where it came from"; inert: root.inert; clicked => { root.hash-file(); } }
+                        Button { text: root.compact ? "" : "Hash this file"; label: "Hash this file"; icon: AppIcons.digest; kind: ButtonKind.ghost; tooltip: "Check it as a download: its hashes, signatures and where it came from"; inert: root.inert; clicked => { root.hash-file(); } }
                     }
                     if root.view != 0: VerticalLayout {
                         alignment: center;
-                        Button { text: "Check again"; icon: Icons.refresh; kind: ButtonKind.ghost; tooltip: "Read it all again (once a download has finished, say)"; inert: root.inert; clicked => { root.again(); } }
+                        Button { text: root.compact ? "" : "Check again"; label: "Check again"; icon: Icons.refresh; kind: ButtonKind.ghost; tooltip: "Read it all again (once a download has finished, say)"; inert: root.inert; clicked => { root.again(); } }
                     }
                     if root.view != 0: VerticalLayout {
                         alignment: center;
