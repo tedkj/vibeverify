@@ -1315,7 +1315,7 @@ fn folder_gate(c: &Checked, given: &Path, what: &str, svc: &Services) -> Result<
 fn guard_failure(w: &'static str, refused: &str, other: &str, path: &Path) -> Failure {
     match w {
         "io" | "busy" | "changed" | "not_found" => Failure::new(w, other).with_path(path),
-        NO_FILE_ID => Failure::new("io", other).with_path(path).with_detail(NO_FILE_ID_WORDS),
+        NO_FILE_ID_WORDS => Failure::new("io", other).with_path(path).with_detail(NO_FILE_ID_WORDS),
         w => Failure::refused(refused, w).with_path(path),
     }
 }
@@ -1470,9 +1470,10 @@ impl Seen {
         match crate::host::file_id(&f) {
             Some(id) if self.entry.id != [0; 16] && id.id_bytes() == self.entry.id => Ok(f),
             // Its identity cannot be told (a server that gives files no id): not read, and not
-            // called changed either.
-            None => Err(NO_FILE_ID),
-            _ if self.entry.id == [0; 16] => Err(NO_FILE_ID),
+            // called changed either. Said in words, since every reader passes this on to a
+            // field a person reads.
+            None => Err(NO_FILE_ID_WORDS),
+            _ if self.entry.id == [0; 16] => Err(NO_FILE_ID_WORDS),
             _ => Err("changed"),
         }
     }
@@ -1702,11 +1703,9 @@ fn mark_of(file: &std::fs::File) -> Result<Option<crate::motw::Mark>, String> {
     Ok(crate::motw::parse(&b))
 }
 
-/// `Seen::open`'s word for a file whose identity Windows cannot give (a server that reports file
-/// id 0): it is not read, since nothing could tell it stayed the same, but it did not change.
-const NO_FILE_ID: &str = "no_file_id";
-
-/// What a file left unread for that reason says when it was to be hashed.
+/// What `Seen::open` says of a file whose identity Windows cannot give (a server that reports
+/// file id 0): it is not read, since nothing could tell it stayed the same, but it did not change.
+/// A sentence, not a code word: the readers of `Seen::open` put it in their detail fields as it is.
 const NO_FILE_ID_WORDS: &str = "Windows could not say whether the file read is still the one under this name";
 
 /// What a file the guard saw is now, through the handle `open_at` gave: identity (with the
@@ -1726,7 +1725,7 @@ fn read_part(s: &Seen, offset: u64, buf: &mut Vec<u8>) -> Result<(guard::Stamp, 
     use std::io::{Read, Seek, SeekFrom};
     let gone = |w: &str| match w {
         "changed" | "not_found" => HashError::Changed,
-        NO_FILE_ID => HashError::Io(NO_FILE_ID_WORDS.into()),
+        NO_FILE_ID_WORDS => HashError::Io(NO_FILE_ID_WORDS.into()),
         w => HashError::Io(w.to_string()),
     };
     let io = |e: std::io::Error| HashError::Io(crate::host::io_words(&e));
