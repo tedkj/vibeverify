@@ -91,8 +91,10 @@ pub fn parse(args: &[OsString]) -> Args {
     if positional.len() >= 2 {
         let last = positional.last().unwrap();
         if !Path::new(last).exists() {
-            // A path that is not there is still a path (it says so later), not a hash.
-            if let Some(s) = last.to_str().filter(|s| !s.contains(['\\', '/', '.'])) {
+            // A path that is not there is still a path (it says so later), not a hash. A '/' is
+            // let through for an SRI value ("sha256-" then base64, which uses '/').
+            let sri = |s: &str| ["sha256-", "sha512-"].iter().any(|p| s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)));
+            if let Some(s) = last.to_str().filter(|s| !s.contains(['\\', '.']) && (!s.contains('/') || sri(s))) {
                 match expected::parse_pasted(s, None) {
                     Pasted::Value { expected, .. } => {
                         a.expected = Some(expected);
