@@ -30,7 +30,9 @@ its exit code (`--help` lists them).
 - Run from a USB stick (or with a file named `portable` next to the exe) it keeps all of that in
   `VibeVerify-data` beside the exe instead: settings and keys in `config`, the run files in
   `local`. Nothing goes to the PC's profile or registry then, but Windows still records that a
-  program ran (Prefetch, recent-programs lists) and the folders its file dialogs opened. The keys
+  program ran (Prefetch, recent-programs lists) and the folders its file dialogs opened. A copy on
+  the drive that holds Windows or your AppData folder is never taken for a stick: only a file
+  named `portable` makes it portable. The keys
   you trust travel with the stick: anyone who holds a stick that can be written can add a key to
   that list, as anyone who can write your profile can, only more easily. A stick that cannot be
   written keeps the settings and keys it has, and changes last until VibeVerify closes.
