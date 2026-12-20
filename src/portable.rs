@@ -165,6 +165,17 @@ pub fn detect(exe: &Path) -> Mode {
     if !data_root_is_link(&dir) && writable(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir } }
 }
 
+/// The mode for this start: the window's (`detect`, with its probe file), or for `--check` and
+/// `--help`, which write nothing, portable as `detect` tells it but without the probe file, so a
+/// portable copy is taken as one that keeps nothing (its settings only read).
+pub fn mode_for(exe: &Path, args: &crate::cli::Args) -> Mode {
+    if !(args.check || args.help) {
+        return detect(exe);
+    }
+    let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
+    if has_marker(&dir) || on_removable(exe) { Mode::ReadOnly { dir } } else { Mode::Installed }
+}
+
 /// Whether `<dir>\VibeVerify-data` is a link (a junction or a symbolic link). The shared library
 /// takes no link from the data folders down, but this one sits above them, where the library goes
 /// through a junction to a local disk (a profile moved by one works): so the window and the

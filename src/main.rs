@@ -64,8 +64,10 @@ fn main() -> Result<(), slint::PlatformError> {
     // Portable (a `portable` file beside the exe, or a removable disk) is decided before any
     // prefs are read, from the exe's final path.
     let exe = vibeverify::portable::final_path(&std::env::current_exe().unwrap_or_default());
+    let args = vibeverify::cli::parse(&raw);
+    // `--check` and `--help` write nothing: no probe file beside a portable exe, settings only read.
     #[allow(unused_mut)]
-    let mut mode = vibeverify::portable::detect(&exe);
+    let mut mode = vibeverify::portable::mode_for(&exe, &args);
     #[allow(unused_mut)]
     let mut paths = match &mode {
         vibeverify::portable::Mode::Installed => vibeverify::host::paths(),
@@ -92,7 +94,6 @@ fn main() -> Result<(), slint::PlatformError> {
     let vibeware = vibeverify::minisign::Key::vibeware();
 
     // `VibeVerify.exe --check ...`: no window, an exit code for scripts.
-    let args = vibeverify::cli::parse(&raw);
     if args.check || args.help {
         let keys = prefs.load().keys(&vibeware);
         let (code, out) = vibeverify::cli::run(&args, &keys);
