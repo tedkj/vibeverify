@@ -1061,11 +1061,17 @@ impl App {
         let data = app.mode.dir().map(|d| crate::text::clean_max(&d.join(crate::portable::DATA).to_string_lossy(), 2048)).unwrap_or_default();
         ui.set_portable_tip(SharedString::from(match &app.mode {
             Mode::Portable { .. } => format!("Settings and your trusted keys are kept in {data}. {PORTABLE_TRACE}"),
-            Mode::ReadOnly { .. } => format!("{data} cannot be written: settings and trusted keys are kept until VibeVerify closes. {PORTABLE_TRACE}"),
+            Mode::ReadOnly { dir } => match crate::portable::data_link(dir) {
+                Some(link) => format!("{} is a link, which VibeVerify does not use: settings and trusted keys are kept until VibeVerify closes. {PORTABLE_TRACE}", crate::text::clean_max(&link.to_string_lossy(), 2048)),
+                None => format!("{data} cannot be written: settings and trusted keys are kept until VibeVerify closes. {PORTABLE_TRACE}"),
+            },
             Mode::Installed => String::new(),
         }));
         app.push_all();
-        if app.store.broken() {
+        // A store that never writes keeps nothing aside: no promise of a file it will not make.
+        if app.store.broken() && app.store.is_memory_only() {
+            app.toast("prefs.json could not be read: the settings are back to their defaults, and the file is left as it is", ToastKind::Error);
+        } else if app.store.broken() {
             app.toast("prefs.json could not be read: the settings are back to their defaults, and the old file will be kept as prefs.json.broken", ToastKind::Error);
         }
         if matches!(app.mode, Mode::ReadOnly { .. }) {

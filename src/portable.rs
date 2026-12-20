@@ -210,8 +210,8 @@ pub fn strip_verbatim(units: &[u16]) -> PathBuf {
 }
 
 /// The mode for an exe at `exe` (its final path). The window's alone: it writes a probe file. A
-/// `VibeVerify-data` that is a link counts as a folder that cannot be written: nothing is written
-/// through it.
+/// `VibeVerify-data` that is a link, or has a link as its `config` or `local`, counts as a folder
+/// that cannot be written: nothing is written or read through it (`settings`).
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
     if !(has_marker(&dir) || on_removable(exe)) {
@@ -231,15 +231,36 @@ pub fn mode_for(exe: &Path, args: &crate::cli::Args) -> Mode {
     if has_marker(&dir) || on_removable(exe) { Mode::ReadOnly { dir } } else { Mode::Installed }
 }
 
-/// Whether `<dir>\VibeVerify-data` is a link (a junction or a symbolic link). The shared library
-/// takes no link from the data folders down, but this one sits above them, where the library goes
-/// through a junction to a local disk (a profile moved by one works): so the window and the
-/// command line refuse such a link themselves, or anyone holding the stick could send their
-/// writes into another folder.
-pub fn data_root_is_link(dir: &Path) -> bool {
+/// The first of `<dir>\VibeVerify-data`, its `config` and its `local` that is a link (a junction
+/// or a symbolic link), if any. The shared library takes no link from the data folders down, but
+/// `VibeVerify-data` sits above them, where the library goes through a junction to a local disk (a
+/// profile moved by one works), and the window reads and writes its settings by plain paths: so
+/// the window and the command line refuse such a link themselves, or anyone holding the stick
+/// could send their reads and writes into another folder. Asked at start only.
+pub fn data_link(dir: &Path) -> Option<PathBuf> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    std::fs::symlink_metadata(dir.join(DATA)).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    let data = dir.join(DATA);
+    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
+}
+
+/// Whether `<dir>\VibeVerify-data`, or its `config` or `local` folder, is a link (`data_link`).
+pub fn data_root_is_link(dir: &Path) -> bool {
+    data_link(dir).is_some()
+}
+
+/// The settings store of the window and of `--check` for this mode, its file `prefs.json` in
+/// `config`: an installed or a portable copy reads and writes it; a read-only portable copy reads
+/// it and keeps its changes in memory; one whose data folder is a link (`data_link`) does not even
+/// read it, so keys planted where the link leads are never trusted (as the command line's
+/// `trusted` does), and starts from the defaults.
+pub fn settings(mode: &Mode, config: &Path) -> crate::prefs::Store<crate::Prefs> {
+    let path = config.join("prefs.json");
+    match mode {
+        Mode::ReadOnly { dir } if data_root_is_link(dir) => crate::prefs::Store::unread(path),
+        Mode::ReadOnly { .. } => crate::prefs::Store::memory_only(path),
+        Mode::Installed | Mode::Portable { .. } => crate::prefs::Store::new(path),
+    }
 }
 
 /// The app's folders of a portable copy: `config` for the settings, `local` for the rest.

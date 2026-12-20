@@ -51,6 +51,8 @@ pub struct Store<T> {
     /// Never written (a portable copy on a stick that cannot be written): it reads the file,
     /// and the window's changes live in memory only.
     memory_only: bool,
+    /// Never read either (`unread`): the defaults at start.
+    unread: bool,
 }
 
 impl<T> Clone for Store<T> {
@@ -69,6 +71,7 @@ impl<T> Clone for Store<T> {
             stopped: self.stopped.clone(),
             written: self.written.clone(),
             memory_only: self.memory_only,
+            unread: self.unread,
         }
     }
 }
@@ -226,6 +229,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
             stopped: Default::default(),
             written: Default::default(),
             memory_only: false,
+            unread: false,
         }
     }
 
@@ -234,6 +238,13 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     /// exit.
     pub fn memory_only(path: PathBuf) -> Store<T> {
         Store { memory_only: true, ..Store::new(path) }
+    }
+
+    /// A memory-only store that never reads `path` either (a portable copy whose data folder is a
+    /// link: what is where the link leads is never used): the defaults at start, the window's
+    /// changes in memory, lost at exit.
+    pub fn unread(path: PathBuf) -> Store<T> {
+        Store { unread: true, ..Store::memory_only(path) }
     }
 
     pub fn is_memory_only(&self) -> bool {
@@ -248,6 +259,9 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     /// nothing); a garbled file is noted (`broken`) and kept aside by the first write; one that
     /// cannot be read now leaves the store `blind` until `sight` reads it.
     pub fn load(&self) -> T {
+        if self.unread {
+            return lock(&self.own).clone();
+        }
         let r = std::fs::read(&self.path);
         self.blind.store(matches!(&r, Err(e) if e.kind() != std::io::ErrorKind::NotFound), Ordering::SeqCst);
         let v = match r {

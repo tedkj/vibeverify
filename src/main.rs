@@ -85,12 +85,8 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(feature = "dev-hooks")]
     let paths = dev_probe(paths);
     // A portable copy whose folder cannot be written reads its saved settings and keeps changes in
-    // memory: never the profile instead.
-    let prefs: vibeverify::prefs::Store<vibeverify::Prefs> = if matches!(mode, vibeverify::portable::Mode::ReadOnly { .. }) {
-        vibeverify::prefs::Store::memory_only(paths.config.join("prefs.json"))
-    } else {
-        vibeverify::prefs::Store::new(paths.config.join("prefs.json"))
-    };
+    // memory: never the profile instead. One whose data folder is a link reads nothing through it.
+    let prefs = vibeverify::portable::settings(&mode, &paths.config);
     let vibeware = vibeverify::minisign::Key::vibeware();
 
     // `VibeVerify.exe --check ...`: no window, an exit code for scripts.
