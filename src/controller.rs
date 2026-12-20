@@ -305,7 +305,7 @@ impl List {
     /// a listed file that does not match, is missing, unreadable or refused, or
     /// a line of the list that could not be read, is danger; a run stopped short is neutral;
     /// neither is ever green, signed or not. None while the files are hashed or there is nothing
-    /// to say (no list, no match).
+    /// to say (no list; nothing matched and nothing failed).
     fn proof(&self) -> Option<(Tone, String)> {
         let sig = self.sig.as_ref()?;
         if self.running {
@@ -316,13 +316,15 @@ impl List {
         let matched = self.rows.iter().filter(|r| r.state == RowState::Match);
         let (n, weak) = matched.fold((0, 0), |(n, w), r| (n + 1, w + usize::from(r.expected.as_ref().is_some_and(|e| e.algo.weak()))));
         let tampered = matches!(sig, Some(Outcome::Tampered { .. }));
-        if n == 0 && !tampered {
+        let failed = self.rows.iter().filter(|r| matches!(r.state, RowState::Mismatch | RowState::Missing | RowState::Failed(_) | RowState::Refused(_))).count();
+        let listed = self.rows.iter().filter(|r| r.state != RowState::NotListed).count();
+        // Nothing matched: still danger when a listed file did not check out or a line could not
+        // be read (as `--check` fails it), nothing to say otherwise.
+        if n == 0 && !tampered && (listed == 0 || failed + self.damaged == 0) {
             return None;
         }
         let name = minisign::clean(&sums.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), 200);
-        let failed = self.rows.iter().filter(|r| matches!(r.state, RowState::Mismatch | RowState::Missing | RowState::Failed(_) | RowState::Refused(_))).count();
         if !tampered && (failed > 0 || self.damaged > 0 || self.stopped) {
-            let listed = self.rows.iter().filter(|r| r.state != RowState::NotListed).count();
             return Some(verdict::list_incomplete(&name, n, listed, failed, self.damaged, self.stopped));
         }
         Some(verdict::list_verdict(&name, sig, weak))

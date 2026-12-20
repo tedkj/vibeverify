@@ -345,6 +345,12 @@ pub fn list_incomplete(list: &str, matched: usize, listed: usize, failed: usize,
     let lines = format!("{} {} of {list} could not be read", n(damaged), if damaged == 1 { "line" } else { "lines" });
     let bad = format!("{} did not check out", n(failed));
     let cut = "the check was stopped before the rest were looked at, so this is not verified";
+    // None matched: "the rest" would be every one of them.
+    if matched == 0 && failed > 0 && !stopped {
+        let none = if listed == 1 { "the one listed file did not check out".to_string() } else { format!("none of the {} listed files checked out", n(listed)) };
+        let and = if damaged > 0 { format!(" and {lines}") } else { String::new() };
+        return (Tone::Danger, format!("{none}{and}, so this is not verified"));
+    }
     match (failed > 0, damaged > 0, stopped) {
         (true, false, false) => (Tone::Danger, format!("{head}. The rest did not check out, so this is not verified")),
         (true, true, false) => (Tone::Danger, format!("{head}. The rest did not check out and {lines}, so this is not verified")),
