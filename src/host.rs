@@ -333,25 +333,37 @@ pub fn paste_text() -> Option<String> {
 /// file), else to the console VibeVerify was started from (a windowed exe has none of its own,
 /// so it attaches to its parent's). Nothing happens when there is neither.
 pub fn console_write(text: &str) {
+    console_to(windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE, text);
+}
+
+/// `console_write` for a remark beside the answer: to standard error when that is redirected, else
+/// to the same console.
+pub fn console_error(text: &str) {
+    console_to(windows_sys::Win32::System::Console::STD_ERROR_HANDLE, text);
+}
+
+fn console_to(which: windows_sys::Win32::System::Console::STD_HANDLE, text: &str) {
     use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_WRITE, FILE_TYPE_CHAR, GetFileType, OPEN_EXISTING};
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE, WriteConsoleW};
-    // SAFETY: standard output is checked before use and only borrowed (ManuallyDrop: it is never
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, WriteConsoleW};
+    // SAFETY: the standard handle is checked before use and only borrowed (ManuallyDrop: it is never
     // closed). The console handle is checked before use and closed once. `w` is passed with its
     // length, and `n` receives the count written.
     unsafe {
-        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let out = GetStdHandle(which);
         let usable = !out.is_null() && out != INVALID_HANDLE_VALUE;
         if usable && GetFileType(out) != FILE_TYPE_CHAR {
             use std::io::Write;
             use std::os::windows::io::FromRawHandle;
-            // Borrowed, never closed: it is the process's own standard output.
+            // Borrowed, never closed: it is the process's own standard handle.
             let mut f = std::mem::ManuallyDrop::new(std::fs::File::from_raw_handle(out));
             let _ = f.write_all(text.as_bytes());
             return;
         }
-        if !usable && AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
-            return;
+        if !usable {
+            // Fails when an earlier call attached it already, or when there is no console at all:
+            // CONOUT$ then opens, or does not.
+            AttachConsole(ATTACH_PARENT_PROCESS);
         }
         let con = CreateFileW(wide("CONOUT$").as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
         if con.is_null() || con == INVALID_HANDLE_VALUE {

@@ -91,6 +91,13 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // `VibeVerify.exe --check ...`: no window, an exit code for scripts.
     if args.check || args.help {
+        // On standard error, so what a script reads stays as it is.
+        if args.check
+            && !args.help
+            && let Some(note) = vibeverify::portable::link_note(&mode)
+        {
+            vibeverify::host::console_error(&note);
+        }
         let keys = prefs.load().keys(&vibeware);
         let (code, out) = vibeverify::cli::run(&args, &keys);
         vibeverify::host::console_write(&out);

@@ -262,6 +262,14 @@ pub fn settings(mode: &Mode, config: &Path) -> crate::prefs::Store<crate::Prefs>
     }
 }
 
+/// What `--check` says on standard error when it did not read a portable copy's settings, because
+/// its data folder is a link (`data_link`): otherwise a file signed with a key the person added
+/// reads as signed with an unknown one, and nothing says why.
+pub fn link_note(mode: &Mode) -> Option<String> {
+    let link = data_link(mode.dir()?)?;
+    Some(format!("{} is a link, which VibeVerify does not use: the keys you added are not read, only the built-in one counts\n", crate::text::clean_max(&link.to_string_lossy(), 2048)))
+}
+
 /// The app's folders of a portable copy: `config` for the settings, `local` for the rest.
 pub fn paths(dir: &Path) -> crate::host::Paths {
     let data = dir.join(DATA);
