@@ -1758,6 +1758,9 @@ impl App {
             self.toast(note, ToastKind::Info);
         }
         if jobs.is_empty() {
+            // Nothing to hash (every listed file is missing or refused): the list's own signature
+            // is checked all the same, and with it the view says that none checked out.
+            self.recheck_list_sig();
             return;
         }
         let send = self.send();
