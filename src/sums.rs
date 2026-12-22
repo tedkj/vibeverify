@@ -188,8 +188,9 @@ fn strength(a: Algo) -> u8 {
 }
 
 /// The one file a checksum file is for, when it is for one, with its line: `x.iso.sha256` (or
-/// `x.iso.md5.txt`) holding a bare hash is for x.iso; a list of one line for the file it names.
-/// Only when that file is there.
+/// `x.iso.md5.txt`) holding a bare hash is for x.iso; a list of one line for the file it names,
+/// when every line of it could be read (else it is checked as a list, which says the bad lines and
+/// fails). Only when that file is there.
 pub fn companion(sums_path: &Path, sums: &Sums) -> Option<(PathBuf, Entry)> {
     let name = sums_path.file_name()?.to_string_lossy().to_string();
     let dir = sums_path.parent().unwrap_or(Path::new("."));
@@ -201,7 +202,7 @@ pub fn companion(sums_path: &Path, sums: &Sums) -> Option<(PathBuf, Entry)> {
             let stem = Path::new(base).file_stem().filter(|s| *s != base)?;
             (dir.join(stem), e)
         }
-        [e] => (dir.join(safe_rel(&e.name).ok()?), e),
+        [e] if sums.skipped_count == 0 => (dir.join(safe_rel(&e.name).ok()?), e),
         _ => return None,
     };
     c.is_file().then(|| (c, e.clone()))

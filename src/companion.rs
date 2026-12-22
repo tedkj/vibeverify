@@ -2199,7 +2199,7 @@ fn file_or_list(c: &Checked, a: &CheckArgs, t: &Trusted, budget: &mut usize, svc
 /// The one file a checksum list is for, as `sums::companion` finds it, but every path built from
 /// the list goes through the path rule (and must stay in the list's folder) before it is looked
 /// at: `x.iso.sha256` holding a bare hash is for `x.iso`; a list of one line for the file it
-/// names, when that file is there.
+/// names, when that file is there and every line of the list could be read.
 fn companion_of(list: &Checked, s: &expected::Sums, svc: &Services) -> Option<(Checked, expected::Entry)> {
     let p = list.as_path();
     let dir = list.parent()?;
@@ -2210,7 +2210,7 @@ fn companion_of(list: &Checked, s: &expected::Sums, svc: &Services) -> Option<(C
             let stem = Path::new(base).file_stem().filter(|x| *x != base)?;
             (dir.as_path().join(stem), e)
         }
-        [e] => (dir.as_path().join(crate::sums::safe_rel(&e.name).ok()?), e),
+        [e] if s.skipped_count == 0 => (dir.as_path().join(crate::sums::safe_rel(&e.name).ok()?), e),
         _ => return None,
     };
     let c = guard::check_path(&file, &svc.cwd, svc).ok()?;
