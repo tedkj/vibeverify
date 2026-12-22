@@ -908,9 +908,8 @@ fn body(l: Line, call: &Call, svc: &Services) -> Outcome<J> {
         Line::Check(a) => {
             svc.online.store(a.online, Ordering::SeqCst);
             match check(&a, svc, &AtomicBool::new(false), &mut |_| {}) {
-                // Cut off by its own limits: what it found, kept, and partial.
-                Ok(r) if r.cancelled || r.rows_capped => return Outcome { result: Some(r.json()), error: Some(Failure::new("partial", "The check stopped at its time limit or row cap; the result holds what it found by then.")) },
-                r => r.map(|r| r.json()),
+                Ok(r) => return Outcome { result: Some(r.json()), error: r.partial() },
+                Err(f) => Err(f),
             }
         }
         Line::Cert { file, key, password, online } => return cert(&file, key.as_deref(), CertAsk { password, online }, call, svc),
@@ -2987,6 +2986,12 @@ fn list_r(list: String, folder: String, s: &expected::Sums, f: &crate::cli::List
 }
 
 impl CheckReport {
+    /// Cut off by its own limits (`--max`, the row cap): what it found is kept, and this error said
+    /// beside it, by a background check too. A check stopped by `stop` is no error.
+    fn partial(&self) -> Option<Failure> {
+        (self.cancelled || self.rows_capped).then(|| Failure::new("partial", "The check stopped at its time limit or row cap; the result holds what it found by then."))
+    }
+
     fn valid(&self) -> bool {
         // The verdict on top is the worst target's, said as that target says it.
         let worst = self.targets.iter().map(|t| t.verdict().code).max_by_key(|c| rank(*c));
@@ -3847,7 +3852,8 @@ fn detached(id: String, file: PathBuf, job: Job, svc: &Services) -> Outcome<J> {
             // Stopped only when the stop left something unchecked; one that came after the last
             // file stopped nothing (the window's rule).
             let cut = matches!(a, Answer::Check(r) if r.targets.iter().any(|t| t.verdict().reason == "stopped" || matches!(t, TargetR::List(l) if l.stopped)));
-            (if cut { RunState::Stopped } else { RunState::Done }, None)
+            let partial = if let Answer::Check(r) = a { r.partial() } else { None };
+            (if cut { RunState::Stopped } else { RunState::Done }, partial)
         }
         Err(f) if f.code == "stopped" => (RunState::Stopped, None),
         // Held at the source to what `rebuilt_error` takes back: Windows' or the engine's words
