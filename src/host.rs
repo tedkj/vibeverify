@@ -345,10 +345,11 @@ pub fn console_error(text: &str) {
 fn console_to(which: windows_sys::Win32::System::Console::STD_HANDLE, text: &str) {
     use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_WRITE, FILE_TYPE_CHAR, GetFileType, OPEN_EXISTING};
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, WriteConsoleW};
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle, WriteConsoleW};
     // SAFETY: the standard handle is checked before use and only borrowed (ManuallyDrop: it is never
     // closed). The console handle is checked before use and closed once. `w` is passed with its
-    // length, and `n` receives the count written.
+    // length, and `n` receives the count written. The standard handles put back are the process's
+    // own, read just before.
     unsafe {
         let out = GetStdHandle(which);
         let usable = !out.is_null() && out != INVALID_HANDLE_VALUE;
@@ -360,20 +361,27 @@ fn console_to(which: windows_sys::Win32::System::Console::STD_HANDLE, text: &str
             let _ = f.write_all(text.as_bytes());
             return;
         }
-        if !usable {
-            // Fails when an earlier call attached it already, or when there is no console at all:
-            // CONOUT$ then opens, or does not.
-            AttachConsole(ATTACH_PARENT_PROCESS);
-        }
-        let con = CreateFileW(wide("CONOUT$").as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
-        if con.is_null() || con == INVALID_HANDLE_VALUE {
+        // Attaching can put the console in place of a standard handle that is redirected (cmd's
+        // `> file` or a pipe), and the next write would go there instead: so the console is let go
+        // again after the text, and the handles are put back.
+        let before = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|h| (h, GetStdHandle(h)));
+        if !usable && AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
             return;
         }
-        // A line first: the prompt is already back (Windows does not wait for a windowed exe).
-        let w: Vec<u16> = format!("\r\n{}", text.replace("\r\n", "\n").replace('\n', "\r\n")).encode_utf16().collect();
-        let mut n = 0u32;
-        WriteConsoleW(con, w.as_ptr().cast(), w.len() as u32, &mut n, std::ptr::null());
-        windows_sys::Win32::Foundation::CloseHandle(con);
+        let con = CreateFileW(wide("CONOUT$").as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if !con.is_null() && con != INVALID_HANDLE_VALUE {
+            // A line first: the prompt is already back (Windows does not wait for a windowed exe).
+            let w: Vec<u16> = format!("\r\n{}", text.replace("\r\n", "\n").replace('\n', "\r\n")).encode_utf16().collect();
+            let mut n = 0u32;
+            WriteConsoleW(con, w.as_ptr().cast(), w.len() as u32, &mut n, std::ptr::null());
+            windows_sys::Win32::Foundation::CloseHandle(con);
+        }
+        if !usable {
+            FreeConsole();
+            for (which, handle) in before {
+                SetStdHandle(which, handle);
+            }
+        }
     }
 }
 
