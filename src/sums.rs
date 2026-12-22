@@ -560,6 +560,9 @@ pub enum Planned {
     Check { rel: String, path: PathBuf, size: u64, expected: expected::Expected },
     /// Listed, not there.
     Missing { rel: String, expected: expected::Expected },
+    /// Listed, in a folder the listing left out (a link, or one that could not be read), so
+    /// whether it is there is not known: that folder's own reason.
+    Unseen { rel: String, why: String },
     /// Listed with a path VibeVerify will not follow.
     Refused { rel: String, why: String },
     /// There, not listed.
@@ -569,7 +572,7 @@ pub enum Planned {
 impl Planned {
     pub fn rel(&self) -> &str {
         match self {
-            Planned::Check { rel, .. } | Planned::Missing { rel, .. } | Planned::Refused { rel, .. } | Planned::Extra { rel, .. } => rel,
+            Planned::Check { rel, .. } | Planned::Missing { rel, .. } | Planned::Unseen { rel, .. } | Planned::Refused { rel, .. } | Planned::Extra { rel, .. } => rel,
         }
     }
 }
@@ -585,6 +588,8 @@ pub fn plan(sums: &Sums, listing: &Listing) -> Vec<Planned> {
     for f in &listing.files {
         by_key.entry(key(Path::new(&f.rel))).or_default().push(f);
     }
+    // The folders left out, with why (`rel/`, or `.` for the listed folder itself).
+    let left_out: std::collections::HashMap<String, &str> = listing.skipped.iter().filter_map(|(r, why)| Some((key(Path::new(if r == "." { "" } else { r.strip_suffix('/')? })), why.as_str()))).collect();
     let mut chosen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
     for e in &sums.entries {
@@ -612,7 +617,15 @@ pub fn plan(sums: &Sums, listing: &Listing) -> Vec<Planned> {
                         out.push(Planned::Check { rel: f.rel.clone(), path: f.path.clone(), size: f.size, expected })
                     }
                     (None, Err(why)) => out.push(Planned::Refused { rel: shown, why: why.into() }),
-                    (None, Ok(_)) => out.push(Planned::Missing { rel: exact, expected }),
+                    (None, Ok(_)) => {
+                        // Its folder, or the nearest above it that was left out.
+                        let k = key(&rel);
+                        let why = k.rmatch_indices('\\').map(|(i, _)| &k[..i]).chain([""]).find_map(|d| left_out.get(d));
+                        out.push(match why {
+                            Some(why) => Planned::Unseen { rel: exact, why: why.to_string() },
+                            None => Planned::Missing { rel: exact, expected },
+                        })
+                    }
                 }
             }
         }

@@ -415,7 +415,7 @@ pub enum ItemState {
     Unreadable(String),
     /// Listed, not there.
     Missing,
-    /// Listed with a path VibeVerify will not follow (why).
+    /// Listed with a path VibeVerify will not follow, or in a folder it did not look into (why).
     Refused(String),
     /// There, not listed.
     NotListed,
@@ -455,7 +455,7 @@ pub struct ListFacts {
     pub not_listed: usize,
     /// Listed files there that could not be read.
     pub unreadable: usize,
-    /// Lines naming a path VibeVerify will not follow.
+    /// Lines naming a path VibeVerify will not follow, or a file in a folder it did not look into.
     pub refused: usize,
     /// Listed files there never looked at: the check was stopped first, or a limit of the run was
     /// reached (the command line's deadline and row cap; `--check` and the window never stop).
@@ -479,8 +479,10 @@ pub struct ListFacts {
 /// refuse none). `cancel` stops the walk and the hashing between files and blocks;
 /// `progress` hears after each file hashed. `online`: go into online-only cloud folders the list
 /// names, as the window does (listing one fetches its listing); without it such a
-/// folder is not gone into and the files the list names in it are refused as `online_only`
-/// rather than called missing (the command line companion reads nothing that is not on this PC).
+/// folder is not gone into (the command line companion reads nothing that is not on this PC). The
+/// files the list names in a folder left out, for that or as a link or one that could not be read,
+/// are refused with the folder's reason (without `online` a word: `online_only`, `link`, `io`)
+/// rather than called missing.
 /// `Err`: the folder could not be listed (or the walk was stopped: "Stopped").
 #[allow(clippy::too_many_arguments)]
 pub fn list_facts(
@@ -497,19 +499,7 @@ pub fn list_facts(
     let name = sums_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let leave = sums::own_files(&name);
     let listing = reach.list(dir, &leave, online.then_some(s), cancel)?;
-    // The folders left out as online only (`rel/`, as the walk records them).
-    let cloud: Vec<String> = listing.skipped.iter().filter(|(_, why)| why.starts_with("online only")).map(|(r, _)| sums::key(Path::new(r.trim_end_matches('/')))).collect();
-    let in_cloud = |rel: &str| {
-        let k = sums::key(Path::new(rel));
-        cloud.iter().any(|c| k.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with('\\')))
-    };
-    let plan: Vec<Planned> = sums::plan(s, &listing)
-        .into_iter()
-        .map(|p| match p {
-            Planned::Missing { rel, .. } if in_cloud(&rel) => Planned::Refused { rel, why: "online_only".into() },
-            p => p,
-        })
-        .collect();
+    let plan: Vec<Planned> = sums::plan(s, &listing);
     let mut f = ListFacts { name, items: Vec::new(), matched: 0, mismatch: 0, missing: 0, not_listed: 0, unreadable: 0, refused: 0, not_checked: 0, weak: 0, sig: None, verdict: None, stopped: false, code: 2 };
     let mut at = ListProgress::default();
     for p in &plan {
@@ -570,6 +560,18 @@ pub fn list_facts(
             Planned::Missing { rel, .. } => {
                 f.missing += 1;
                 f.items.push(ListItem { rel, state: ItemState::Missing });
+            }
+            // In a folder that was not looked into: refused with that folder's reason, for the
+            // command line companion as one of its words.
+            Planned::Unseen { rel, why } => {
+                let why = match why.as_str() {
+                    _ if online => format!("its folder was left out: {why}"),
+                    w if w.starts_with("online only") => "online_only".into(),
+                    w if w.starts_with("a link") => "link".into(),
+                    _ => "io".into(),
+                };
+                f.refused += 1;
+                f.items.push(ListItem { rel, state: ItemState::Refused(why) });
             }
             Planned::Refused { rel, why } => {
                 f.refused += 1;

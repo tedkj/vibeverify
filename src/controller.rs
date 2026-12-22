@@ -3310,6 +3310,7 @@ fn plan_list(root: Option<PathBuf>, sums: Option<(PathBuf, expected::Sums)>, pat
                 rows.push(match p {
                     Planned::Check { rel, path, size, expected } => row(rel, Some(path), Some(size), Some(expected), RowState::Queued),
                     Planned::Missing { rel, expected } => row(rel, None, None, Some(expected), RowState::Missing),
+                    Planned::Unseen { rel, why } => row(rel, None, None, None, RowState::Refused(format!("a file in a folder that was left out: {why}"))),
                     Planned::Refused { rel, why } => row(rel, None, None, None, RowState::Refused(why)),
                     Planned::Extra { rel, path, size } => row(rel, Some(path), Some(size), None, RowState::NotListed),
                 });
