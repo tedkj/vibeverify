@@ -429,6 +429,15 @@ pub fn listed_folders(sums: &Sums) -> std::collections::HashSet<String> {
 }
 
 fn walk(root: &Path, leave_out: &[String], listed: &std::collections::HashSet<String>, cancel: &std::sync::atomic::AtomicBool) -> Result<Listing, String> {
+    walk_by(&|d| Ok(Box::new(std::fs::read_dir(d)?)), root, leave_out, listed, cancel)
+}
+
+/// A folder's entries as Windows gives them, one by one, each of them maybe an error.
+type Entries = Box<dyn Iterator<Item = std::io::Result<std::fs::DirEntry>>>;
+
+/// `walk`, each folder opened by `read_dir` (`std::fs::read_dir`; the tests' own for a drive that
+/// goes away halfway).
+fn walk_by(read_dir: &dyn Fn(&Path) -> std::io::Result<Entries>, root: &Path, leave_out: &[String], listed: &std::collections::HashSet<String>, cancel: &std::sync::atomic::AtomicBool) -> Result<Listing, String> {
     use std::os::windows::fs::MetadataExt;
     let leave: Vec<String> = leave_out.iter().map(|s| s.replace('/', "\\").to_lowercase()).collect();
     let mut out = Listing::default();
@@ -437,20 +446,33 @@ fn walk(root: &Path, leave_out: &[String], listed: &std::collections::HashSet<St
     // drop a trailing dot from its last part.
     let root = crate::host::verbatim(&std::path::absolute(root).map_err(|e| crate::host::io_words(&e))?);
     let mut stack: Vec<(PathBuf, String)> = vec![(root.clone(), String::new())];
-    let top = std::fs::read_dir(&root).map_err(|e| crate::host::io_words(&e))?;
+    let top = read_dir(&root).map_err(|e| crate::host::io_words(&e))?;
     drop(top);
     while let Some((dir, rel)) = stack.pop() {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        let rd = match std::fs::read_dir(&dir) {
+        let unread = |e: &std::io::Error| (if rel.is_empty() { ".".into() } else { rel.clone() }, format!("could not be read: {}", crate::host::io_words(e)));
+        let rd = match read_dir(&dir) {
             Ok(r) => r,
             Err(e) => {
-                out.skipped.push((if rel.is_empty() { ".".into() } else { rel.clone() }, format!("could not be read: {}", crate::host::io_words(&e))));
+                out.skipped.push(unread(&e));
                 continue;
             }
         };
-        for e in rd.flatten() {
+        for e in rd {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            // An error between two entries (the stick pulled, the connection gone) ends the folder
+            // and is said: Windows can give the same error for ever.
+            let e = match e {
+                Ok(e) => e,
+                Err(e) => {
+                    out.skipped.push(unread(&e));
+                    break;
+                }
+            };
             let name = e.file_name();
             let Some(n) = name.to_str() else {
                 out.skipped.push((format!("{rel}{}", name.to_string_lossy()), "its name is not valid Unicode, so no checksum file can name it".into()));
