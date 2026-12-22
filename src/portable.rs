@@ -232,16 +232,15 @@ pub fn mode_for(exe: &Path, args: &crate::cli::Args) -> Mode {
 }
 
 /// The first of `<dir>\VibeVerify-data`, its `config` and its `local` that is a link (a junction
-/// or a symbolic link), if any. The shared library takes no link from the data folders down, but
-/// `VibeVerify-data` sits above them, where the library goes through a junction to a local disk (a
+/// or a symbolic link), if any. A folder with another reparse mark (OneDrive puts one on the
+/// folders it keeps) is an ordinary folder. The shared library takes no link from the data folders
+/// down, but `VibeVerify-data` sits above them, where the library goes through a junction to a local disk (a
 /// profile moved by one works), and the window reads and writes its settings by plain paths: so
 /// the window and the command line refuse such a link themselves, or anyone holding the stick
 /// could send their reads and writes into another folder. Asked at start only.
 pub fn data_link(dir: &Path) -> Option<PathBuf> {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let data = dir.join(DATA);
-    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
+    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
 }
 
 /// Whether `<dir>\VibeVerify-data`, or its `config` or `local` folder, is a link (`data_link`).
