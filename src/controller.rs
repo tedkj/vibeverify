@@ -283,6 +283,8 @@ struct List {
     stopped: bool,
     bytes_total: u64,
     bytes_done: u64,
+    /// The progress bar counts completed work, but throughput counts only bytes read.
+    bytes_read: u64,
     started: Instant,
     took: Option<Duration>,
     cancel: Arc<AtomicBool>,
@@ -729,7 +731,7 @@ enum Msg {
     Windows { epoch: u64, verdict: (Win, Option<crate::hash::FileStamp>) },
     Planned { epoch: u64, result: Result<(List, String), String> },
     ListUpdate { epoch: u64, updates: Vec<Update>, bytes: u64 },
-    ListDone { epoch: u64, stopped: bool },
+    ListDone { epoch: u64, stopped: bool, bytes_read: u64 },
     /// The list's own signature, checked when the hashing is done (or again: a key was added).
     ListSig { epoch: u64, sig: Option<Box<(Outcome, Option<[u8; 8]>)>> },
     /// `epoch`: the list it was for (a question about another list's file is never asked).
@@ -1223,13 +1225,14 @@ impl App {
             }
             Msg::Planned { epoch, result } => self.planned(epoch, result),
             Msg::ListUpdate { epoch, updates, bytes } => self.list_update(epoch, updates, bytes),
-            Msg::ListDone { epoch, stopped } => {
+            Msg::ListDone { epoch, stopped, bytes_read } => {
                 {
                     let mut st = self.st.borrow_mut();
                     if st.list_epoch != epoch {
                         return;
                     }
                     if let Some(l) = st.list.as_mut() {
+                        l.bytes_read = bytes_read;
                         finish_list(l, stopped);
                     }
                 }
@@ -1772,9 +1775,11 @@ impl App {
             let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let pending: Arc<std::sync::Mutex<Vec<Update>>> = Arc::default();
             let bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let big_lock = Arc::new(std::sync::Mutex::new(()));
             let readers: Vec<_> = (0..4)
                 .map(|_| {
+                    let read = read.clone();
                     let (jobs, next, pending, bytes, big_lock, cancel, send) = (jobs.clone(), next.clone(), pending.clone(), bytes.clone(), big_lock.clone(), cancel.clone(), send.clone());
                     std::thread::spawn(move || {
                         loop {
@@ -1788,13 +1793,16 @@ impl App {
                             let shows = size >= 64 << 20;
                             let mut lastp = Instant::now();
                             let base = bytes.load(Ordering::Relaxed);
+                            let mut file_read = 0;
                             let r = hash::hash_file(&path, &algos, None, &cancel, &mut |done, total| {
+                                file_read = done;
                                 // A big file shows its own progress, at most ten times a second.
                                 if shows && lastp.elapsed() >= Duration::from_millis(100) && total > 0 {
                                     lastp = Instant::now();
                                     send(Msg::ListUpdate { epoch, updates: vec![(i, RowState::Hashing((done * 100 / total) as u8), None, None, None)], bytes: base + done });
                                 }
                             });
+                            read.fetch_add(file_read, Ordering::Relaxed);
                             let u = match r {
                                 Ok(h) => {
                                     let sha = h.get(Algo::Sha256).map(String::from);
@@ -1829,7 +1837,7 @@ impl App {
                 let sig = sums::list_signature(&p, &keys, &|now| now == &*lines).map(Box::new);
                 send(Msg::ListSig { epoch, sig });
             }
-            send(Msg::ListDone { epoch, stopped: cancel.load(Ordering::Relaxed) });
+            send(Msg::ListDone { epoch, stopped: cancel.load(Ordering::Relaxed), bytes_read: read.load(Ordering::Relaxed) });
         });
     }
 
@@ -3002,7 +3010,7 @@ impl App {
         }
         if let (Some(t), false) = (l.took, l.running) {
             // A speed for big reads only: for many small files the time is opening them, not reading.
-            parts.push(if t >= Duration::from_millis(50) && l.bytes_done >= 64 << 20 { format!("{} in {} ({})", time::size(l.bytes_done), time::took(t), time::speed(l.bytes_done, t)) } else { format!("{} in {}", time::size(l.bytes_done), time::took(t)) });
+            parts.push(if t >= Duration::from_millis(50) && l.bytes_read >= 64 << 20 { format!("{} in {} ({})", time::size(l.bytes_read), time::took(t), time::speed(l.bytes_read, t)) } else { format!("{} in {}", time::size(l.bytes_read), time::took(t)) });
         }
         self.set_status(&ui, parts.join(" · "));
     }
@@ -3369,6 +3377,7 @@ fn plan_list(root: Option<PathBuf>, sums: Option<(PathBuf, expected::Sums)>, pat
         stopped: false,
         bytes_total,
         bytes_done: 0,
+        bytes_read: 0,
         started: Instant::now(),
         took: None,
         cancel: Arc::new(AtomicBool::new(false)),
