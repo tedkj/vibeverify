@@ -269,6 +269,17 @@ impl Row {
     }
 }
 
+/// Every list row needs SHA-256, plus the listed algorithm only if it differs.
+/// These slices are shared by all the readers, even for a folder of 200 000 files.
+fn list_algos(algo: Algo) -> &'static [Algo] {
+    match algo {
+        Algo::Sha256 => &[Algo::Sha256],
+        Algo::Sha512 => &[Algo::Sha256, Algo::Sha512],
+        Algo::Sha1 => &[Algo::Sha256, Algo::Sha1],
+        Algo::Md5 => &[Algo::Sha256, Algo::Md5],
+    }
+}
+
 struct List {
     title: String,
     /// The folder a SHA256SUMS can be written into (a folder without a checksum file).
@@ -1734,17 +1745,14 @@ impl App {
                 return;
             }
         };
-        let jobs: Vec<(usize, PathBuf, Vec<Algo>, u64)> = list
+        let jobs: Vec<(usize, PathBuf, Algo, u64)> = list
             .rows
             .iter()
             .enumerate()
             .filter(|(_, r)| r.hashable())
             .map(|(i, r)| {
-                let mut a = vec![Algo::Sha256];
-                if let Some(e) = &r.expected {
-                    a.push(e.algo);
-                }
-                (i, r.path.clone().unwrap(), a, r.size.unwrap_or(0))
+                let algo = r.expected.as_ref().map_or(Algo::Sha256, |e| e.algo);
+                (i, r.path.clone().unwrap(), algo, r.size.unwrap_or(0))
             })
             .collect();
         let cancel = list.cancel.clone();
@@ -1787,14 +1795,15 @@ impl App {
                                 return;
                             }
                             let k = next.fetch_add(1, Ordering::SeqCst);
-                            let Some((i, path, algos, size)) = jobs.get(k).cloned() else { return };
+                            let Some(&(i, ref path, algo, size)) = jobs.get(k) else { return };
+                            let algos = list_algos(algo);
                             let big = size >= hash::BLOCK as u64;
                             let _one_big = big.then(|| big_lock.lock().unwrap_or_else(|e| e.into_inner()));
                             let shows = size >= 64 << 20;
                             let mut lastp = Instant::now();
                             let base = bytes.load(Ordering::Relaxed);
                             let mut file_read = 0;
-                            let r = hash::hash_file(&path, &algos, None, &cancel, &mut |done, total| {
+                            let r = hash::hash_file(path, algos, None, &cancel, &mut |done, total| {
                                 file_read = done;
                                 // A big file shows its own progress, at most ten times a second.
                                 if shows && lastp.elapsed() >= Duration::from_millis(100) && total > 0 {
@@ -3280,7 +3289,7 @@ fn row_ui(r: &Row, head: Algo, verified: bool) -> ListRow {
         RowState::Failed(e) => ("unreadable".into(), 4, e.clone()),
         RowState::Stopped => ("not hashed".into(), 0, "the hashing was stopped first".into()),
     };
-    let hash = if head == Algo::Sha256 { r.sha256.clone() } else { r.other.clone().or_else(|| r.sha256.clone()) };
+    let hash = if head == Algo::Sha256 { r.sha256.as_deref() } else { r.other.as_deref().or(r.sha256.as_deref()) };
     ListRow {
         // Shown cleaned; `rel` itself stays raw (Create writes it into SHA256SUMS).
         name: minisign::clean(&r.rel, 300).into(),
