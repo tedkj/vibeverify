@@ -2277,7 +2277,7 @@ fn list_report(dir: &Checked, list: &Path, s: &expected::Sums, _a: &CheckArgs, t
     };
     let list_shown = shown_engine(list);
     match crate::cli::list_facts(reach, dir.as_path(), list, s, &t.keys, false, cancel, &mut step) {
-        Err(_) if cancel.load(Ordering::Relaxed) => TargetR::List(Box::new(ListR::empty(list_shown, shown(dir), s, true))),
+        Err(_) if cancel.load(Ordering::Relaxed) => TargetR::List(Box::new(ListR::stopped(list_shown, shown(dir), s, budget))),
         Err(why) => TargetR::Folder(FolderR { folder: shown(dir), verdict: VerdictR::new(2, "list_unreadable"), detail: Some(clean(&why, DETAIL_CAP)) }),
         Ok(f) => TargetR::List(Box::new(list_r(list_shown, shown(dir), s, &f, budget))),
     }
@@ -2860,19 +2860,22 @@ struct ListR {
 }
 
 impl ListR {
-    /// A list check stopped before its folder was listed: nothing looked at.
-    fn empty(list: String, folder: String, s: &expected::Sums, stopped: bool) -> ListR {
+    /// A stop while listing the folder leaves every parsed entry unchecked.
+    fn stopped(list: String, folder: String, s: &expected::Sums, budget: &mut usize) -> ListR {
         let (bad_lines, bad_lines_total) = bad_lines(s);
+        let items_total = s.entries.len() as u64;
+        let items: Vec<_> = s.entries.iter().take(*budget).map(|e| ItemR { path: clean(&e.name, PATH_CAP), state: "not_checked".into(), detail: None }).collect();
+        *budget -= items.len();
         ListR {
             list: capped_path(&list),
             folder,
-            counts: Counts { matched: 0, mismatch: 0, missing: 0, not_listed: 0, unreadable: 0, refused: 0, bad_lines: bad_lines_total, not_checked: 0 },
+            counts: Counts { matched: 0, mismatch: 0, missing: 0, not_listed: 0, unreadable: 0, refused: 0, bad_lines: bad_lines_total, not_checked: items_total },
             bad_lines,
             bad_lines_total,
-            items: Vec::new(),
-            items_total: 0,
+            items,
+            items_total,
             signature: None,
-            stopped,
+            stopped: true,
             verdict: VerdictR::new(if bad_lines_total > 0 { 1 } else { 2 }, if bad_lines_total > 0 { "bad_lines" } else { "stopped" }),
             proof: None,
         }
