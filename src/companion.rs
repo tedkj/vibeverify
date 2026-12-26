@@ -2116,7 +2116,8 @@ fn check(a: &CheckArgs, svc: &Services, cancel: &AtomicBool, progress: &mut dyn 
         for (target, given) in &list {
             // Stopped (a background check's stop, or the deadline): what is not looked at yet says
             // so, never left out.
-            let stopped = cut.load(Ordering::Relaxed);
+            // A stop may precede the watcher's first poll or arrive between two small files.
+            let stopped = cut.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed);
             let r = match target {
                 Target::Folder(c) if stopped => TargetR::Folder(FolderR { folder: shown(c), verdict: VerdictR::new(2, "stopped"), detail: None }),
                 Target::File(c) if stopped => TargetR::File(Box::new(FileR::not_read(c, "stopped", None))),
