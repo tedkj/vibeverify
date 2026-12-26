@@ -593,42 +593,45 @@ pub fn plan(sums: &Sums, listing: &Listing) -> Vec<Planned> {
     let mut chosen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
     for e in &sums.entries {
-        let expected = expected::Expected { algo: e.algo, hex: e.hex.clone() };
-        let shown = crate::minisign::clean(&e.name, 300);
-        match rel_of(&e.name, false) {
-            Err(why) => out.push(Planned::Refused { rel: shown, why: why.into() }),
-            Ok(rel) => {
-                let exact = rel.to_string_lossy().replace('\\', "/");
-                let found: Option<&Listed> = match by_key.get(&key(&rel)).map(Vec::as_slice) {
-                    None | Some([]) => None,
-                    Some([one]) => Some(*one),
-                    Some(many) => match many.iter().find(|f| f.rel == exact) {
-                        Some(f) => Some(*f),
-                        None => {
-                            out.push(Planned::Refused { rel: shown, why: "names several files that differ only in case".into() });
-                            continue;
-                        }
-                    },
-                };
-                match (found, safe_rel(&e.name)) {
-                    // In the folder's own listing: a file, whatever it is called (aux.c on Windows 11).
-                    (Some(f), _) => {
-                        chosen.insert(f.rel.as_str());
-                        out.push(Planned::Check { rel: f.rel.clone(), path: f.path.clone(), size: f.size, expected })
-                    }
-                    (None, Err(why)) => out.push(Planned::Refused { rel: shown, why: why.into() }),
-                    (None, Ok(_)) => {
-                        // Its folder, or the nearest above it that was left out.
-                        let k = key(&rel);
-                        let why = k.rmatch_indices('\\').map(|(i, _)| &k[..i]).chain([""]).find_map(|d| left_out.get(d));
-                        out.push(match why {
-                            Some(why) => Planned::Unseen { rel: exact, why: why.to_string() },
-                            None => Planned::Missing { rel: exact, expected },
-                        })
-                    }
-                }
+        let refused = |why: &str| Planned::Refused { rel: crate::minisign::clean(&e.name, 300), why: why.into() };
+        let expected = || expected::Expected { algo: e.algo, hex: e.hex.clone() };
+        let rel = match rel_of(&e.name, false) {
+            Ok(rel) => rel,
+            Err(why) => {
+                out.push(refused(why));
+                continue;
             }
-        }
+        };
+        let k = key(&rel);
+        let f = match by_key.get(&k).map(Vec::as_slice).unwrap_or_default() {
+            [one] => *one,
+            [] => {
+                // Without a listed file, the stricter Windows name rules decide first.
+                if let Err(why) = safe_rel(&e.name) {
+                    out.push(refused(why));
+                    continue;
+                }
+                // Its folder, or the nearest above it that was left out.
+                let exact = rel.to_string_lossy().replace('\\', "/");
+                let why = k.rmatch_indices('\\').map(|(i, _)| &k[..i]).chain([""]).find_map(|d| left_out.get(d));
+                out.push(match why {
+                    Some(why) => Planned::Unseen { rel: exact, why: why.to_string() },
+                    None => Planned::Missing { rel: exact, expected: expected() },
+                });
+                continue;
+            }
+            many => {
+                let exact = rel.to_string_lossy().replace('\\', "/");
+                let Some(&f) = many.iter().find(|f| f.rel == exact) else {
+                    out.push(refused("names several files that differ only in case"));
+                    continue;
+                };
+                f
+            }
+        };
+        // Check the listing's own path and spelling, even for a name like aux.c on Windows 11.
+        chosen.insert(f.rel.as_str());
+        out.push(Planned::Check { rel: f.rel.clone(), path: f.path.clone(), size: f.size, expected: expected() });
     }
     // Not listed: every file no line took (in a case-sensitive folder, the one of two names a line
     // did not spell, or both when the line was ambiguous).
